@@ -1,11 +1,11 @@
 {
-  "version": "1.0.19",
-  "notes": "# Fusion 1.0.19\n\n## 本次重点\n\n- 会员日期过期时显示“会员有效期待核实”，同时展示上游核对时间和原记录截止日，区分会员记录与额度更新时间。\n- 自动策略下，新聊天按额度与并发负载选择账号；已有聊天在历史可完整读取、原账号余量不超过 5% 且备用账号额度充足时，可在新用户轮次提前接力。\n- 账号卡分别标注调度首选、手动优先、最近请求和处理中已分配账号；按钮明确为设为手动优先。\n- 请求诊断展示账号选用依据及保持原账号的原因，旧记录缺失依据时明确标注未记录。\n- 最近业务账号独立读取，不再被模型目录检查挤出普通日志窗口；明确额度拒绝时按上游重置时间保持冷却。\n\n## 验收范围\n\n已输出或执行状态不明的请求不自动重放，工具续轮、账号专属引用及无法安全迁移的密文历史保留原账号。真实订阅耗尽、会员续费记录更新、覆盖安装与应用内升级仍待实机验收，自动及隔离检查不等同于这些验收。\n",
-  "pub_date": "2026-12-08T06:51:31.920Z",
+  "version": "1.0.20",
+  "notes": "# Fusion 1.0.20\n\n## 本次重点\n\n- 删除账号列表顶部的调度说明和卡片内的调度文字标签。\n- 实际使用的账号显示立体高亮；请求完成后保留最近使用账号的高亮，并发使用可同时突出多张卡片。\n- 会员区域直接显示已有到期日期，未来日期附剩余时间，移除“待核实”和上游核对说明。\n\n## 注意事项\n\n- 本版只调整显示，不改变账号分配、会话绑定和安全切换规则。\n- 会员日期来自已有记录；本次未验证真实续费后的日期更新，不推算缺失日期。\n- 覆盖安装、应用内更新和真实 Windows 显示仍待验收，自动测试不代表实机通过。\n",
+  "pub_date": "2026-12-08T09:01:34.448Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.19/Fusion_1.0.19_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVJwcytVakEybFlTNFpkMGZXWEUvUTB3WlVrRDh1cWtlYkpQc1hwcVU1L1pQOHhuR0h1anVCUlhWYWMwSGcrcWpoc01mQXlnMXE2N2d2dkJ2aFlVZXdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzEyNjExCWZpbGU6RnVzaW9uXzEuMC4xOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjE5CnV0eTY4MEVvREFIRTBXMWxLRktXVFd5QmtPNDlhQkNlRjY2Tjh4T200WE9McmMzWnlpT2JkRlBBVUdWdmNFbVZlVmZSRWpRRE1qdElhSWVZdkZraEF3PT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.20/Fusion_1.0.20_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVRyY3hEUjVqNGo0MHdQSzNNM2RZNW05UUg0ZVNjYkgxUVhlYzJTOEp0Mng4Q0ZHbGZHdjI0Zjd6Qm5FcWhZSVJSd2JYQzJxb1QwYXhRVXFRdWZOTFE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzIwNDQ3CWZpbGU6RnVzaW9uXzEuMC4yMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjIwCnVuQkZZK2pnaE1WRXF0bUNvUGJLRGtodlBQUGE1MkVmb3dkRUtpaCtWbkp1ek9LNFdRSC9nSm5xNkdZeFFsTTRZMmJsTENySVk1MUJyRVQwWFZ4d0J3PT0K"
     }
   }
 }
