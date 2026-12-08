@@ -212,6 +212,80 @@ fn quota(store: &Store, id: &str, plan: &str, short: f64, long: f64) {
     store.save_account(&a).unwrap();
 }
 #[tokio::test]
+async fn automatic_new_chats_distribute_work_and_reserve_low_quota_for_bound_turns() {
+    let (_d, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    quota(&accounts.store, "a", "pro", 90.0, 90.0);
+    quota(&accounts.store, "b", "pro", 60.0, 60.0);
+    let scheduler = Scheduler::new(accounts.store.clone());
+    let first = scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap();
+    assert_eq!(first.account.id, "a");
+    let second = scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap();
+    assert_eq!(second.account.id, "b");
+    drop((first, second));
+    assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
+
+    scheduler.select_account(Some("a".into())).unwrap();
+    assert_eq!(scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap().account.id, "a");
+    quota(&accounts.store, "a", "pro", 40.0, 5.0);
+    assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "b");
+    assert_eq!(scheduler.acquire(Some("a")).await.unwrap().account.id, "a");
+
+    scheduler.save_service_settings(18765, 1).unwrap();
+    let busy = scheduler.acquire(Some("b")).await.unwrap();
+    assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
+    drop(busy);
+    quota(&accounts.store, "b", "pro", 50.0, 3.0);
+    assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
+    scheduler.set_policy(SelectionPolicy::QuotaAsc).unwrap();
+    quota(&accounts.store, "b", "pro", 50.0, 50.0);
+    assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
+}
+#[tokio::test]
+async fn selection_evidence_distinguishes_new_chat_retention_low_quota_and_manual_preference() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a"); add(&accounts, "b");
+    quota(&accounts.store, "a", "prolite", 21.0, 21.0);
+    quota(&accounts.store, "b", "plus", 100.0, 100.0);
+    let scheduler = Scheduler::new(accounts.store.clone());
+    accounts.store.set(CURRENT, "a").unwrap();
+    let new_chat = scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap();
+    assert_eq!(new_chat.account.id, "b");
+    assert_eq!(new_chat.selection, SelectionReason::NewChat);
+    drop(new_chat);
+    let old_chat = scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+    assert_eq!(old_chat.account.id, "a");
+    assert_eq!(old_chat.selection, SelectionReason::ExistingChat);
+    drop(old_chat);
+    quota(&accounts.store, "a", "prolite", 5.0, 5.0);
+    let relay = scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+    assert_eq!(relay.account.id, "b");
+    assert_eq!(relay.selection, SelectionReason::LowQuotaSwitch);
+    drop(relay);
+    let tool = scheduler.acquire(Some("a")).await.unwrap();
+    assert_eq!(tool.account.id, "a");
+    assert_eq!(tool.selection, SelectionReason::BoundAccount);
+    drop(tool);
+    // Stale/failed quota must never trigger a guessed low-quota handoff.
+    for failed in [false, true] {
+        let mut a = accounts.store.account("a").unwrap();
+        if failed {
+            a.quota.as_mut().unwrap()["updatedAt"] = json!(now());
+            a.quota_error = Some("fixture query failed".into());
+        }
+        else { a.quota.as_mut().unwrap()["updatedAt"] = json!(now() - 601); }
+        accounts.store.save_account(&a).unwrap();
+        let retained = scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+        assert_eq!(retained.account.id, "a");
+        assert_eq!(retained.selection, SelectionReason::ExistingChat);
+    }
+    scheduler.select_account(Some("b".into())).unwrap();
+    let manual = scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap();
+    assert_eq!(manual.account.id, "b");
+    assert_eq!(manual.selection, SelectionReason::ManualPreference);
+}
+#[tokio::test]
 async fn concurrent_first_requests_agree_and_policy_changes_preserve_existing_leases() {
     let (_d, a) = fixture();
     add(&a, "a");

@@ -33,7 +33,7 @@ export function ActiveRequests({ requests, accounts, onChanged }: {
   }
   return <section className="active-requests" aria-label="当前请求">
     <div className="section-head"><h2>当前请求</h2><span>处理中 {requests.length - queued} · 排队 {queued}</span></div>
-    <p className="subtle">繁忙或账号短期冷却时先等待，已有会话保持原账号；不再需要的任务可定向取消。已发送的请求不会自动重发。</p>
+    <p className="subtle">下方显示每条在途请求已分配的账号；排队时可能尚未分配。不再需要的任务可定向取消。已发送的请求不会自动重发。</p>
     <div className="active-request-list">{requests.map(request => {
       const account = accounts.findIndex(a => a.id === request.account);
       const conversation = request.conversationKey?.split(':').at(-1)?.slice(0, 12);

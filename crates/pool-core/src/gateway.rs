@@ -510,6 +510,7 @@ struct Audit {
 impl Audit {
     fn new(ctx: Context, op: &str) -> Self {
         let diagnostic = RequestDiagnostic {
+            selection: None,
             routing: None,
             details: None,
             execution: Some(fusion_report_protocol::Execution { active_requests: Some(ctx.requests.snapshot().len() as u32), ..Default::default() }),
@@ -886,6 +887,7 @@ async fn prepare_routed(
             }
         };
         a.account = Some(lease.account.id.clone());
+        a.diagnostic.selection = Some(lease.selection);
         if let Some(request) = &a.tracking {
             request.identify(a.account.as_deref(), a.conversation_key.as_deref());
         }
@@ -1017,16 +1019,37 @@ async fn prepare_response(
     // pre-dispatch failure or explicit refusal may clear that reservation.
     Ok(result)
 }
-async fn rejected(a: &mut Audit, lease: &Lease, r: reqwest::Response) -> Response {
+async fn quota_retry_delay(response: &mut reqwest::Response) -> i64 {
+    let retry_after = response.headers().get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|&seconds| seconds >= 0);
+    // Codex distinguishes quota exhaustion from a transient rate limit using
+    // error.type and error.resets_at. Inspect only a bounded JSON error and
+    // discard the body. See openai/codex 7457b726, codex-api/src/api_bridge.rs.
+    let reset = if matches!(response_type(response), ResponseType::Json | ResponseType::Missing) {
+        const MAX_QUOTA_ERROR_BYTES: usize = 16 * 1024;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.ok()? {
+                if body.len() + chunk.len() > MAX_QUOTA_ERROR_BYTES { return None; }
+                body.extend_from_slice(&chunk);
+            }
+            let envelope: Value = serde_json::from_slice(&body).ok()?;
+            let error = &envelope["error"];
+            if error["type"] != "usage_limit_reached" { return None; }
+            error["resets_at"].as_i64()?.checked_sub(crate::now()).filter(|&seconds| seconds > 0)
+        }).await.ok().flatten()
+    } else {
+        None
+    };
+    retry_after.into_iter().chain(reset).max().unwrap_or(60).clamp(1, 86400 * 7)
+}
+async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Response {
     a.received(&r);
     a.diagnostic.failure_stage = Some(FailureStage::UpstreamRejected);
     let status = r.status();
-    let delay = r
-        .headers()
-        .get("retry-after")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(60);
+    let delay = if status == StatusCode::TOO_MANY_REQUESTS { quota_retry_delay(&mut r).await } else { 0 };
     let _ = a
         .ctx
         .accounts
@@ -1036,6 +1059,11 @@ async fn rejected(a: &mut Audit, lease: &Lease, r: reqwest::Response) -> Respons
         401 => (
             "reauthorization_required",
             "上游拒绝了授权，请重新登录该账号",
+        ),
+        429 if matches!(a.diagnostic.routing, Some(crate::diagnostics::RoutingDecision::ToolContinuation
+            | crate::diagnostics::RoutingDecision::BoundTurn)) => (
+            "upstream_rate_limited",
+            "原账号拒绝了当前轮的后续请求。已开始的轮次保留原账号，历史可完整读取时，新用户轮可由可用账号接续",
         ),
         429 => ("upstream_rate_limited", "账号已限流并进入冷却，请稍后重试"),
         400 if a.operation == "models" => (
@@ -1410,7 +1438,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         }
         a.phase("catalog_headers");
         if let Some(claim) = replay.as_mut() { claim.dispatched = true; }
-        let r = match a.send(r, Duration::from_secs(180)).await {
+        let mut r = match a.send(r, Duration::from_secs(180)).await {
             Ok(r) => r,
             Err(e) => {
                 if e.stage == FailureStage::Connect {
@@ -1442,8 +1470,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         }
         a.excluded_accounts.push(lease.account.id.clone());
         if !has_rollover_candidate(&a) { break r; }
-        let delay = r.headers().get("retry-after").and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<i64>().ok()).unwrap_or(60).clamp(1, 86400 * 7);
+        let delay = quota_retry_delay(&mut r).await;
         let _ = a.ctx.accounts.mark_failure(&lease.account.id, 429, delay).await;
         drop(r);
         drop(lease);

@@ -6,15 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.18 · Windows 10 / 11 x64**
+**当前版本：1.0.19 · Windows 10 / 11 x64**
 
-本版将悬浮胶囊宽度减半，精简为额度、Σ 合计和 Token 数值。
+本版明确会员日期的上游核对时间，展示请求账号与选用依据，并支持新聊天自动分配及低额度安全接力。
 
-[下载 v1.0.18 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.18/Fusion_1.0.18_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.18) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.19 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.19/Fusion_1.0.19_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.19) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.18 的改进
+## v1.0.19 的改进
 
 - 胶囊从 416×40 缩为 208×40，减少常驻文字。
 - 当前额度用绿色、低额度用橙色，池总额度以紫色 Σ 区分，Token 用紧凑数值显示。

@@ -662,7 +662,7 @@ mod tests {
     fn account_source_never_guesses_the_account_for_an_unassigned_or_removed_request() {
         let account = pool_core::Account { id:"preferred".into(),email:"fixture@example.test".into(),account_id:"fixture".into(),state:"ready".into(),cooldown_until:0,quota:None,quota_error:None };
         let accounts = vec![account];
-        let scheduling = pool_core::scheduler::SchedulingStatus { policy:Default::default(),preferred_account_id:Some("preferred".into()),current_account_id:Some("previous".into()) };
+        let scheduling = pool_core::scheduler::SchedulingStatus { recent_business_request: None, policy:Default::default(),preferred_account_id:Some("preferred".into()),current_account_id:Some("previous".into()) };
         let (chosen, source) = chosen_account(&accounts,None,&scheduling);
         assert_eq!(chosen.unwrap().id,"preferred");
         assert_eq!(source,"preferred");

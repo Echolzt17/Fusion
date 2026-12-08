@@ -11,6 +11,7 @@ use std::{
 const CURRENT: &str = "scheduling_current_account";
 const PREFERENCE_WAIT: Duration = Duration::from_millis(250);
 const COOLDOWN_WAIT: Duration = Duration::from_secs(60);
+const LOW_QUOTA_RESERVE: f64 = 5.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueuePhase {
     Capacity,
@@ -37,6 +38,7 @@ pub struct SchedulingStatus {
     pub policy: SelectionPolicy,
     pub preferred_account_id: Option<String>,
     pub current_account_id: Option<String>,
+    pub recent_business_request: Option<crate::RequestLog>,
 }
 #[derive(Default)]
 struct State {
@@ -51,8 +53,23 @@ pub struct Scheduler {
 }
 pub struct Lease {
     pub account: Account,
+    pub selection: SelectionReason,
     scheduler: Arc<Scheduler>,
     image: bool,
+}
+/// Local selection evidence only; contains no account identity or request data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionReason {
+    BoundAccount,
+    ExistingChat,
+    NewChat,
+    CurrentPreference,
+    ManualPreference,
+    LowQuotaSwitch,
+    UnavailableSwitch,
+    RequestFallback,
+    CapacityFallback,
 }
 pub struct Removal {
     scheduler: Arc<Scheduler>,
@@ -231,6 +248,7 @@ impl Scheduler {
             policy: settings.selection_policy,
             preferred_account_id: settings.fixed_account,
             current_account_id: current.filter(|id| self.store.account(id).is_ok()),
+            recent_business_request: self.store.latest_business_request()?,
         })
     }
     pub fn set_policy(&self, policy: SelectionPolicy) -> Result<()> {
@@ -286,8 +304,8 @@ impl Scheduler {
             .await
     }
     /// The caller has verified a complete portable input. Preserve its chat
-    /// preference while healthy, including when busy; choose a backup only
-    /// after that account becomes unavailable, never for hard references.
+    /// preference while healthy, including when busy. Auto can reserve the
+    /// last few percent for work already bound to the account.
     pub async fn acquire_portable_observed(
         self: &Arc<Self>,
         preferred: Option<&str>,
@@ -405,24 +423,50 @@ impl Scheduler {
                 } else {
                     candidates.sort_by(|a, b| compare(a, b, settings.selection_policy, &state));
                     let persisted = self.store.get(CURRENT)?;
-                    let current = persisted.clone().or(settings.fixed_account);
+                    let auto_portable = matches!(affinity, Affinity::Portable(_))
+                        && settings.selection_policy == SelectionPolicy::Auto;
+                    let balance_new_chat = auto_portable && portable_preference.is_none()
+                        && settings.fixed_account.is_none();
+                    let manual = settings.fixed_account.clone();
+                    let current = persisted.clone().or(manual.clone());
                     let portable_index = portable_preference
                         .and_then(|id| candidates.iter().position(|a| a.id == id));
+                    let active = |a: &Account| state.active.get(&a.id).copied().unwrap_or(0);
+                    let full = |a: &Account| {
+                        active(a) >= settings.concurrency
+                            || image
+                                && (state.images.values().sum::<usize>() >= 2
+                                    || state.images.get(&a.id).copied().unwrap_or(0) >= 1)
+                    };
+                    let has_reserve = |a: &Account| remaining(a).is_some_and(|left| left > LOW_QUOTA_RESERVE);
                     let mut index = pinned
                         .and_then(|id| candidates.iter().position(|a| a.id == id))
                         .or(portable_index)
                         .or_else(|| {
+                            if balance_new_chat {
+                                return candidates.iter().enumerate()
+                                    .filter(|(_, a)| !full(a))
+                                    .min_by_key(|(_, a)| (!has_reserve(a), active(a)))
+                                    .map(|(i, _)| i);
+                            }
                             current
                                 .as_ref()
                                 .and_then(|id| candidates.iter().position(|a| a.id == *id))
                         })
                         .unwrap_or(0);
-                    let full = |a: &Account| {
-                        state.active.get(&a.id).copied().unwrap_or(0) >= settings.concurrency
-                            || image
-                                && (state.images.values().sum::<usize>() >= 2
-                                    || state.images.get(&a.id).copied().unwrap_or(0) >= 1)
-                    };
+                    let mut selection = if pinned.is_some() { SelectionReason::BoundAccount }
+                        else if !excluded.is_empty() { SelectionReason::RequestFallback }
+                        else if portable_index.is_some() { SelectionReason::ExistingChat }
+                        else if portable_preference.is_some() { SelectionReason::UnavailableSwitch }
+                        else if balance_new_chat { SelectionReason::NewChat }
+                        else if manual.as_deref() == Some(candidates[index].id.as_str()) { SelectionReason::ManualPreference }
+                        else { SelectionReason::CurrentPreference };
+                    if auto_portable && remaining(&candidates[index]).is_some_and(|left| left <= LOW_QUOTA_RESERVE) {
+                        if let Some(other) = candidates.iter().position(|a| has_reserve(a) && !full(a)) {
+                            index = other;
+                            selection = SelectionReason::LowQuotaSwitch;
+                        }
+                    }
                     if full(&candidates[index])
                         && tokio::time::Instant::now() >= fallback_at
                         && pinned.is_none()
@@ -430,6 +474,7 @@ impl Scheduler {
                     {
                         if let Some(other) = candidates.iter().position(|a| !full(a)) {
                             index = other;
+                            selection = SelectionReason::CapacityFallback;
                         }
                     }
                     if !full(&candidates[index]) {
@@ -443,6 +488,7 @@ impl Scheduler {
                         }
                         return Ok(Lease {
                             account,
+                            selection,
                             scheduler: self.clone(),
                             image,
                         });

@@ -124,7 +124,17 @@ fn fixture_response(n: usize, summary: bool) -> String {
     events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap())).collect()
 }
 
-async fn native_rollover_scenario(engine: &Path, local_compaction: bool, quota_refusal: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RolloverScenario {
+    Exhausted,
+    ExhaustedAfterCompaction,
+    QuotaRefusal,
+    LowReserve,
+}
+
+async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
+    let local_compaction = scenario == RolloverScenario::ExhaustedAfterCompaction;
+    let quota_refusal = scenario == RolloverScenario::QuotaRefusal;
     let (_database, accounts) = fixture();
     add(&accounts, "a"); add(&accounts, "b");
     accounts.vault.set("gateway-key", "fusion-public-fixture-key").unwrap();
@@ -164,7 +174,9 @@ async fn native_rollover_scenario(engine: &Path, local_compaction: bool, quota_r
                 });
                 if refuse_upstream.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
-                    return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3600")], String::new()).into_response();
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{
+                        "type":"usage_limit_reached", "resets_at":crate::now()+3600
+                    }}))).into_response();
                 }
                 ([("content-type", "text/event-stream")], fixture_response(n, compact_expected.swap(false, std::sync::atomic::Ordering::SeqCst))).into_response()
             }
@@ -240,6 +252,13 @@ async fn native_rollover_scenario(engine: &Path, local_compaction: bool, quota_r
     }
     if quota_refusal {
         refuse_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    } else if scenario == RolloverScenario::LowReserve {
+        for (id, used_percent) in [("a", 95), ("b", 25)] {
+            let mut account = accounts.store.account(id).unwrap();
+            account.quota = Some(json!({"updatedAt":crate::now(),"rateLimit":{"allowed":true,
+                "primary_window":{"used_percent":used_percent,"reset_at":crate::now()+3600}}}));
+            accounts.store.save_account(&account).unwrap();
+        }
     } else {
         let mut exhausted = accounts.store.account("a").unwrap();
         exhausted.quota = Some(json!({"updatedAt":crate::now(),"rateLimit":{"allowed":false,"limit_reached":true,
@@ -272,6 +291,7 @@ async fn native_rollover_scenario(engine: &Path, local_compaction: bool, quota_r
     if local_compaction { assert!(last.readable_summary, "actual native readable compaction summary must reach B"); }
     assert_eq!(accounts.store.binding(&binding_key("thread", &thread)).unwrap().as_deref(), Some("b"));
     assert_eq!(accounts.store.binding(&binding_key("opaque", "OLD_ACCOUNT_PRIVATE_REASONING")).unwrap().as_deref(), Some("a"));
+    if quota_refusal { assert!(accounts.store.account("a").unwrap().cooldown_until >= crate::now() + 3590); }
     let logs = accounts.store.logs().unwrap();
     let response_accounts: Vec<_> = logs.iter().filter(|log| log.operation == "responses").map(|log| log.account.as_deref()).collect();
     assert_eq!(response_accounts.len(), expected);
@@ -304,14 +324,15 @@ async fn native_rollover_scenario(engine: &Path, local_compaction: bool, quota_r
     restored.close().await;
     assert_eq!(std::fs::read(root.path().join("auth.json")).unwrap(), login);
     proxy_task.abort(); up.abort(); auxiliary_task.abort();
-    println!("actual-native-rollover: local_compaction={local_compaction}; quota_refusal={quota_refusal}; same local thread; upstream A then B; original reasoning binding retained; official upstream receives no pool turn; login unchanged");
+    println!("actual-native-rollover: {scenario:?}; same local thread; upstream A then B; original reasoning binding retained; official upstream receives no pool turn; login unchanged");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "FUSION_NATIVE_ENGINE must be the actual desktop engine; local fake services and temporary HOME only"]
 async fn actual_native_same_thread_rolls_from_exhausted_a_to_b_without_foreign_reasoning() {
     let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("FUSION_NATIVE_ENGINE must identify the verified actual desktop engine");
-    native_rollover_scenario(Path::new(&engine), false, false).await;
-    native_rollover_scenario(Path::new(&engine), true, false).await;
-    native_rollover_scenario(Path::new(&engine), false, true).await;
+    for scenario in [RolloverScenario::Exhausted, RolloverScenario::ExhaustedAfterCompaction,
+        RolloverScenario::QuotaRefusal, RolloverScenario::LowReserve] {
+        native_rollover_scenario(Path::new(&engine), scenario).await;
+    }
 }

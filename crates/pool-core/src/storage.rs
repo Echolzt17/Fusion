@@ -416,6 +416,16 @@ impl Store {
             })
             .collect()
     }
+    pub fn latest_business_request(&self) -> Result<Option<RequestLog>> {
+        use rusqlite::OptionalExtension;
+        let db = self.db.lock().map_err(|_| "数据库锁异常")?;
+        let body: Option<String> = db.query_row(
+            "SELECT body FROM logs WHERE json_extract(body,'$.operation') != 'models'
+             ORDER BY COALESCE(json_extract(body,'$.startedAt'),at*1000) DESC,rowid DESC LIMIT 1",
+            [], |row| row.get(0),
+        ).optional().map_err(|_| "读取最近业务请求失败")?;
+        body.map(|body| serde_json::from_str(&body).map_err(|_| "最近业务请求记录损坏".into())).transpose()
+    }
     pub fn logs(&self) -> Result<Vec<RequestLog>> {
         let db = self.db.lock().map_err(|_| "数据库锁异常")?;
         let mut st = db

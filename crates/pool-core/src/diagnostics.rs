@@ -173,6 +173,8 @@ pub enum ProxySource {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestDiagnostic {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<crate::scheduler::SelectionReason>,
     /// Closed local routing category only. Never stores input, identifiers or
     /// encrypted material, and is not part of the remote report wire format.
     #[serde(default, skip_serializing_if = "Option::is_none")]

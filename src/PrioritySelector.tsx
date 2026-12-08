@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import './priority-selector.css';
+import type { Log } from './PoolTelemetry';
 
 export type SelectionPolicy = 'auto' | 'subscription_desc' | 'subscription_asc' | 'quota_desc' | 'quota_asc';
-export type SchedulingStatus = { policy: SelectionPolicy; preferredAccountId: string | null; currentAccountId: string | null };
+export type SchedulingStatus = { policy: SelectionPolicy; preferredAccountId: string | null; currentAccountId: string | null; recentBusinessRequest?: Log | null };
 const options: { value: SelectionPolicy; label: string; detail: string }[] = [
-  { value: 'auto', label: '自动', detail: '按剩余额度、订阅与负载选择' },
+  { value: 'auto', label: '自动', detail: '新聊天按额度与负载分配；已有聊天在可安全切换且余量不超过 5% 时接力' },
   { value: 'subscription_desc', label: '高订阅优先', detail: '优先使用官方订阅档位较高的账号' },
   { value: 'subscription_asc', label: '低订阅优先', detail: '优先使用官方订阅档位较低的账号' },
   { value: 'quota_desc', label: '高额度优先', detail: '优先使用剩余比例较高的账号' },

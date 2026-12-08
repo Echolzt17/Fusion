@@ -261,7 +261,7 @@ impl Accounts {
         if status == 401 {
             a.state = "reauth".into();
         } else if status == 429 {
-            a.cooldown_until = now() + retry_after.clamp(1, 86400 * 7);
+            a.cooldown_until = a.cooldown_until.max(now() + retry_after.clamp(1, 86400 * 7));
         }
         self.store.save_account(&a)
     }

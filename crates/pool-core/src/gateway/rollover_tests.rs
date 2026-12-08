@@ -17,6 +17,40 @@ fn exhaust(accounts: &Accounts, id: &str) {
 }
 
 #[tokio::test]
+async fn low_quota_new_user_turn_switches_atomically_and_records_selection_evidence() {
+    let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
+    let chat = binding_key("thread", "low-quota-chat");
+    accounts.store.bind(&chat, "a").unwrap();
+    for (id, used) in [("a", 95), ("b", 0)] {
+        let mut a = accounts.store.account(id).unwrap();
+        a.quota = Some(json!({"updatedAt":crate::now(),"rateLimit":{
+            "primary_window":{"used_percent":used,"reset_at":crate::now()+3600}}}));
+        accounts.store.save_account(&a).unwrap();
+    }
+    let seen = Arc::new(StdMutex::new(Vec::new())); let captured = seen.clone();
+    let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap| {
+        let captured = captured.clone(); async move {
+            captured.lock().unwrap().push(h["chatgpt-account-id"].to_str().unwrap().to_owned());
+            ([("content-type", "text/event-stream")], completed(json!([])))
+        }
+    }))).await;
+    let (base, gw) = serve(router(ctx(accounts.clone(), upstream))).await;
+    let response = reqwest::Client::new().post(format!("{base}/v1/responses")).bearer_auth("test-key")
+        .header("x-codex-turn-metadata", turn("low-quota-chat", "new-turn"))
+        .json(&json!({"input":[{"role":"user","content":"PUBLIC LOW QUOTA FIXTURE"}]}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK); response.bytes().await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["chatgpt-b"]);
+    assert_eq!(accounts.store.binding(&chat).unwrap().as_deref(), Some("b"));
+    let logs = accounts.store.logs().unwrap();
+    let log = logs.iter().find(|log| log.status == "success").unwrap();
+    assert_eq!(log.account.as_deref(), Some("b"));
+    assert_eq!(log.diagnostic.as_ref().unwrap().selection, Some(crate::scheduler::SelectionReason::LowQuotaSwitch));
+    assert!(!serde_json::to_string(&logs).unwrap().contains("PUBLIC LOW QUOTA FIXTURE"));
+    gw.abort(); up.abort();
+}
+
+#[tokio::test]
 async fn in_flight_turn_excludes_competing_stages_until_quota_rollover_finishes() {
     let (_dir, accounts) = fixture();
     add(&accounts, "a");
@@ -70,6 +104,76 @@ async fn in_flight_turn_excludes_competing_stages_until_quota_rollover_finishes(
     followup.bytes().await.unwrap();
     assert_eq!(*seen.lock().unwrap(), ["chatgpt-a", "chatgpt-b", "chatgpt-b"]);
     gateway.abort();
+    up.abort();
+}
+
+#[tokio::test]
+async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_backup() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    let reset_at = crate::now() + 3600;
+    let user = json!({"role":"user","content":"Public initial request"});
+    let tool = json!({"type":"function_call","name":"fixture_tool","call_id":"call-fixture","arguments":"{}"});
+    let result = json!({"type":"function_call_output","call_id":"call-fixture","output":"Public completed tool result"});
+    let followup = json!({"role":"user","content":"Public new request"});
+    let first = json!([user]);
+    let continuation = json!([user, tool, result]);
+    let next = json!([user, tool, result, followup]);
+    let expected = (first.clone(), continuation.clone(), next.clone());
+    let seen = Arc::new(StdMutex::new(Vec::new()));
+    let recorded = seen.clone();
+    let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap, Json(v): Json<Value>| {
+        let recorded = recorded.clone();
+        let (first, continuation, next) = expected.clone();
+        async move {
+            let account = h["chatgpt-account-id"].to_str().unwrap();
+            recorded.lock().unwrap().push(account.to_owned());
+            if v["input"] == first {
+                assert_eq!(account, "chatgpt-a");
+                let output = json!([{"type":"function_call","name":"fixture_tool","call_id":"call-fixture","arguments":"{}"}]);
+                return ([("content-type", "text/event-stream")], completed(output)).into_response();
+            }
+            if v["input"] == continuation {
+                assert_eq!(account, "chatgpt-a");
+                return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], Json(json!({"error":{
+                    "type":"usage_limit_reached", "resets_at":reset_at, "message":"private quota response marker"
+                }}))).into_response();
+            }
+            assert_eq!(v["input"], next);
+            assert_eq!(account, "chatgpt-b");
+            ([("content-type", "text/event-stream")], completed(json!([]))).into_response()
+        }
+    }))).await;
+    let context = ctx(accounts.clone(), upstream);
+    context.scheduler.select_account(Some("a".into())).unwrap();
+    let (base, gw) = serve(router(context)).await;
+    let client = reqwest::Client::new();
+    let send = |input: Value, id| client.post(format!("{base}/v1/responses"))
+        .bearer_auth("test-key").header("x-codex-turn-metadata", turn("tool-quota-chat", id))
+        .json(&json!({"input":input,"stream":false})).send();
+
+    let initial = send(first, "initial-turn").await.unwrap();
+    assert_eq!(initial.status(), StatusCode::OK);
+    initial.bytes().await.unwrap();
+    let refusal = send(continuation.clone(), "initial-turn").await.unwrap();
+    assert_eq!(refusal.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(!refusal.text().await.unwrap().contains("private quota response marker"));
+    assert_eq!(accounts.store.binding(&binding_key("turn", "initial-turn")).unwrap().as_deref(), Some("a"));
+    let cooldown = accounts.store.account("a").unwrap().cooldown_until;
+    assert!(cooldown >= reset_at);
+    accounts.mark_failure("a", 429, 60).await.unwrap();
+    assert_eq!(accounts.store.account("a").unwrap().cooldown_until, cooldown);
+
+    let blocked = send(continuation, "initial-turn").await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let routed = send(next, "next-turn").await.unwrap();
+    assert_eq!(routed.status(), StatusCode::OK);
+    routed.bytes().await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["chatgpt-a", "chatgpt-a", "chatgpt-b"]);
+    assert_eq!(accounts.store.binding(&binding_key("thread", "tool-quota-chat")).unwrap().as_deref(), Some("b"));
+    assert!(!serde_json::to_string(&accounts.store.logs().unwrap()).unwrap().contains("private quota response marker"));
+    gw.abort();
     up.abort();
 }
 

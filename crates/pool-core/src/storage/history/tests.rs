@@ -9,6 +9,38 @@ fn log(id: &str, key: Option<&str>, start: i64) -> RequestLog {
 }
 
 #[test]
+fn latest_business_request_ignores_catalog_flood_and_uses_start_order_without_account_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pool.sqlite");
+    let store = Store::open(&path).unwrap();
+    assert!(store.latest_business_request().unwrap().is_none());
+    store.log(&log("latest-start", Some("thread:new"), 200)).unwrap();
+    let mut old = log("late-finish", Some("thread:old"), 100);
+    old.at = 600;
+    store.log(&old).unwrap();
+    {
+        let mut db = store.db.lock().unwrap();
+        let tx = db.transaction().unwrap();
+        for n in 0..220 {
+            let mut check = log(&format!("catalog-{n}"), None, 1000+n);
+            check.operation = "models".into(); check.at = 1000+n;
+            tx.execute("INSERT INTO logs(id,at,body) VALUES(?1,?2,?3)", rusqlite::params![check.id,check.at,serde_json::to_string(&check).unwrap()]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    assert!(store.logs().unwrap().iter().all(|log| log.operation == "models"));
+    assert_eq!(store.latest_business_request().unwrap().unwrap().id, "latest-start");
+    let mut unassigned = log("new-unassigned", Some("thread:new"), 300);
+    unassigned.status = "account_unavailable".into();
+    store.log(&unassigned).unwrap();
+    drop(store);
+    let reopened = Store::open(&path).unwrap();
+    let latest = reopened.latest_business_request().unwrap().unwrap();
+    assert_eq!(latest.id, "new-unassigned");
+    assert!(latest.account.is_none());
+}
+
+#[test]
 fn summary_queries_use_existing_key_index_and_ignore_unrelated_long_term_records() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("pool.sqlite")).unwrap();
