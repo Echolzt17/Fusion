@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Fusion",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "identifier": "local.timothy.codexpool",
   "build": {
     "beforeDevCommand": "npm run web:dev",
@@ -53,7 +53,9 @@
       "../docs/UPDATES.md": "docs/UPDATES.md",
       "../docs/UPDATE_NOTES.md": "docs/UPDATE_NOTES.md",
       "../docs/PUBLIC_README.md": "docs/PUBLIC_README.md",
-      "../docs/ERROR_REPORTS.md": "docs/ERROR_REPORTS.md"
+      "../docs/ERROR_REPORTS.md": "docs/ERROR_REPORTS.md",
+      "../docs/DOUBAO_POOL_PLAN.md": "docs/DOUBAO_POOL_PLAN.md",
+      "../docs/LOG-ANALYSIS-2026-12-08.md": "docs/LOG-ANALYSIS-2026-12-08.md"
     },
     "shortDescription": "个人 Codex 本地账号池",
     "windows": {

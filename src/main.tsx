@@ -22,6 +22,7 @@ import { PrioritySelector, type SelectionPolicy, type SchedulingStatus } from '.
 import { useUpdates, UpdateButton, UpdateDialog, RepositoryButton } from './UpdatePanel';
 import { LaunchButton } from './LaunchButton';
 import { Quota } from './AccountQuota';
+import { DoubaoPoolWorkspace } from './DoubaoPoolWorkspace';
 import { ClaudePoolWorkspace } from './ClaudePoolWorkspace';
 import { latestBusinessRequest } from './AccountRouting';
 import { SubscriptionCountdown } from './SubscriptionCountdown';
@@ -57,6 +58,8 @@ function App() {
   const [workspace, setWorkspace] = useState<WorkspaceView>('codex');
   const [apiClient, setApiClient] = useState<ClientId>('codex');
   const [apiStatuses, setApiStatuses] = useState<ClientStatus[]>([]);
+  const [doubaoStatus, setDoubaoStatus] = useState({count:0,running:false});
+  const acceptDoubaoStatus = useCallback((count:number,running:boolean) => setDoubaoStatus({count,running}), []);
   const [claudeAccountCount, setClaudeAccountCount] = useState(0);
   const acceptClaudeStatus = useCallback((status: ClientStatus) => setApiStatuses(old => [...old.filter(s => s.client !== 'claudeCode'), status]), []);
   const client = workspace === 'api' ? apiClient : workspace;
@@ -133,6 +136,7 @@ function App() {
   useEffect(() => {
     const requestClose = () => { void openShutdown('stop').catch(e => notify({ text: String(e), error: true })); };
     const listeners = [
+      listen<string>('doubao-close-required', e => { setShutdown(null); inbox.push({title:'豆包窗口仍在使用',message:e.payload,level:'warning'}); }),
       listen<string | null>('desktop-warning', e => inbox.sync('desktop-widget', e.payload ? [{ key: 'widget', notice: { title: 'Codex 挂件不可用', message: e.payload, level: 'warning' } }] : [])),
       listen('widget-close-pool', () => { setPage('service'); requestClose(); }),
       listen('widget-open-console', () => setPage('accounts')),
@@ -255,15 +259,16 @@ function App() {
   return <div className="app">
     <WindowChrome />
     <aside>
-      <nav className="sidebar-nav" aria-label="主导航">{([['accounts', 'grid', '账号控制台'], ['service', 'server', '连接与设置'], ['logs', 'activity', '请求日志']] as const).map(([id, icon, name]) => <button key={id} className={page === id ? 'selected' : ''} aria-label={name} aria-current={page === id ? 'page' : undefined} title={name} onClick={() => setPage(id)}><Icon name={icon} />{name}{id === 'accounts' && <em>{workspace === 'claudeCode' ? claudeAccountCount : accounts.length}</em>}</button>)}</nav>
+      <nav className="sidebar-nav" aria-label="主导航">{([['accounts', 'grid', '账号控制台'], ['service', 'server', '连接与设置'], ['logs', 'activity', '请求日志']] as const).map(([id, icon, name]) => <button key={id} className={page === id ? 'selected' : ''} aria-label={name} aria-current={page === id ? 'page' : undefined} title={name} onClick={() => setPage(id)}><Icon name={icon} />{name}{id === 'accounts' && <em>{workspace === 'doubao' ? doubaoStatus.count : workspace === 'claudeCode' ? claudeAccountCount : accounts.length}</em>}</button>)}</nav>
       <div className="sidebar-bottom"><RepositoryButton controller={updates} /></div>
     </aside>
     <main>
-      <header className="cw-app-header"><div className="cw-workspace-heading"><WorkspaceSwitcher value={workspace} onChange={setWorkspace} />{page !== 'accounts' && <h1 className="cw-page-label">{activeLabel}</h1>}</div><div className="header-actions"><UpdateButton controller={updates} /><NotificationCenter {...notifications} /><ThemeSwitch dark={dark} onChange={() => setDark(v => !v)} /><span className="local-tag"><span className={'dot ' + (apiStatus?.mode === 'running' || client === 'codex' && service.running ? 'on' : '')} />{workspace === 'claudeCode' && apiStatus?.sourceId === 'claude-subscription-pool' ? (apiStatus.mode === 'running' ? '账号池已启动' : apiStatus.mode === 'starting' ? '正在启动账号池' : apiStatus.mode === 'stopping' ? '正在关闭账号池' : '接入需要恢复') : apiStatus ? apiStateNames[apiStatus.mode] : client === 'claudeCode' ? '账号池已关闭' : poolOn ? '账号池已启动' : connection.mode === 'enabling' ? '正在启动账号池' : connection.mode === 'closing' ? '正在关闭账号池' : connection.mode === 'recovery_required' ? '接入需要恢复' : connection.mode === 'off' ? '账号池已关闭' : '正在读取接入状态'}</span></div></header>
+      <header className="cw-app-header"><div className="cw-workspace-heading"><WorkspaceSwitcher value={workspace} onChange={setWorkspace} />{page !== 'accounts' && <h1 className="cw-page-label">{activeLabel}</h1>}</div><div className="header-actions"><UpdateButton controller={updates} /><NotificationCenter {...notifications} /><ThemeSwitch dark={dark} onChange={() => setDark(v => !v)} /><span className="local-tag"><span className={'dot ' + (workspace === 'doubao' ? doubaoStatus.running ? 'on' : '' : apiStatus?.mode === 'running' || client === 'codex' && service.running ? 'on' : '')} />{workspace === 'doubao' ? doubaoStatus.running ? '账号池已启动' : '账号池已关闭' : workspace === 'claudeCode' && apiStatus?.sourceId === 'claude-subscription-pool' ? (apiStatus.mode === 'running' ? '账号池已启动' : apiStatus.mode === 'starting' ? '正在启动账号池' : apiStatus.mode === 'stopping' ? '正在关闭账号池' : '接入需要恢复') : apiStatus ? apiStateNames[apiStatus.mode] : client === 'claudeCode' ? '账号池已关闭' : poolOn ? '账号池已启动' : connection.mode === 'enabling' ? '正在启动账号池' : connection.mode === 'closing' ? '正在关闭账号池' : connection.mode === 'recovery_required' ? '接入需要恢复' : connection.mode === 'off' ? '账号池已关闭' : '正在读取接入状态'}</span></div></header>
       {(shutdown || transitioning) && <section role="status" aria-live="polite" className="shutdown-progress"><h2>{shutdown === 'exit' ? '正在退出 Fusion' : connection.mode === 'enabling' ? '正在启动账号池' : '正在关闭账号池'}</h2><p>{phaseLabel[connection.phase || ''] || '正在准备切换…'} · 活动请求 {service.activeRequests} 个 · 已等待 {connection.operationStartedAt ? Math.max(0, Math.floor(clock / 1000 - connection.operationStartedAt)) : 0} 秒</p></section>}
       {failed && <section role="alert"><h2>{retryStart ? '启动未完成' : '关闭未完成'}</h2><p>{startError || connection.error || '客户端切换尚未完成，请重试。'}</p>{retryStart && (connection.configured || connection.recoveryPending || poolOn) && <button disabled={busy || transitioning} onClick={() => void run(() => openShutdown('stop'))}>关闭账号池</button>}</section>}
       {apiStatus && workspace !== 'claudeCode' && <div className="conversation-guide" role="status">{client === 'codex' ? 'Codex' : 'Claude Code'} 当前接入：{apiStateNames[apiStatus.mode]}{apiStatus.error ? ` · ${apiStatus.error}` : ''}{showPool ? '。启动账号池将等待当前 API 请求完成并切换接入。' : ''}</div>}
       {workspace === 'api' && <ApiWorkspace client={apiClient} onClientChange={setApiClient} page={page} poolMode={poolOn} poolBusy={updating} onSwitchToPool={() => setWorkspace('codex')} />}
+      {workspace === 'doubao' && <DoubaoPoolWorkspace page={page} onStatus={acceptDoubaoStatus} disabled={updating} />}
       {workspace === 'claudeCode' && <ClaudePoolWorkspace page={page} onStatus={acceptClaudeStatus} onCount={setClaudeAccountCount} onDetails={() => setPage('logs')} />}
       {showPool && page === 'accounts' && <div className="accounts-page"><div className="dashboard-summary">
         <section className="launch-panel"><div className="launch-copy"><h2>{poolOn ? '账号池已启动' : connection.mode === 'enabling' ? '账号池启动中' : connection.mode === 'closing' ? '账号池关闭中' : connection.mode === 'recovery_required' ? '账号池需要恢复' : '账号池未启动'}</h2><div className="button-row"><LaunchButton label={poolActionLabel} running={poolOn} transitioning={transitioning} failed={failed} disabled={poolActionDisabled} aria-describedby={activationBlocked ? 'launch-blocked' : undefined} onClick={() => void run(poolAction)} /></div>{activationBlocked && <p id="launch-blocked" role="status">{activationBlocked}</p>}</div><PoolPrinter running={poolOn} /></section>

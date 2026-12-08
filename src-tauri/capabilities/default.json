@@ -4,6 +4,8 @@
     "main"
   ],
   "permissions": [
+    "allow-doubao-pool-status",
+    "allow-doubao-pool-action",
     "allow-claude-pool-status",
     "allow-claude-pool-login",
     "allow-claude-pool-cancel-login",

@@ -796,7 +796,7 @@ fn unavailable_advice(a: &Audit, message: &str) -> String {
     let reason = match a.diagnostic.routing {
         Some(Routing::EncryptedHistory) => "历史中包含账号专属加密内容，无法完整交给备用账号",
         Some(Routing::ServerReference) => "当前请求依赖原账号的服务端上下文引用",
-        Some(Routing::BoundTurn | Routing::ToolContinuation) => "当前请求正在接续原轮次，不能换账号重放已开始的任务",
+        Some(Routing::BoundTurn | Routing::ToolContinuation) => "当前请求正在接续原轮次，不能换账号重放已开始的任务；可恢复原账号，或结束本轮后发送新的用户消息。完整可读历史且工具结果齐全的新用户轮可选择备用账号",
         Some(Routing::IncompleteTools) => "历史中的工具调用与结果尚未完整配对，不能直接换账号",
         Some(Routing::UnsupportedItem | Routing::UnsupportedContent | Routing::UnsupportedControl) =>
             "当前历史包含尚未支持安全换号的消息结构",
@@ -882,7 +882,14 @@ async fn prepare_routed(
                 Err(error) => {
                     a.diagnostic.failure_stage = Some(FailureStage::Queue);
                     let advice = unavailable_advice(a, &error);
-                    return Err(Box::new(a.error(StatusCode::SERVICE_UNAVAILABLE, "account_unavailable", &advice)));
+                    // A pinned continuation needs an explicit recovery action.
+                    // Reporting 503 makes native clients retry the same blocked
+                    // turn although no amount of immediate retry can unpin it.
+                    let status = if error.starts_with("原会话账号不可用") && matches!(a.diagnostic.routing,
+                        Some(crate::diagnostics::RoutingDecision::BoundTurn | crate::diagnostics::RoutingDecision::ToolContinuation)) {
+                        StatusCode::CONFLICT
+                    } else { StatusCode::SERVICE_UNAVAILABLE };
+                    return Err(Box::new(a.error(status, "account_unavailable", &advice)));
                 }
             }
         };
@@ -1063,7 +1070,7 @@ async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Res
         429 if matches!(a.diagnostic.routing, Some(crate::diagnostics::RoutingDecision::ToolContinuation
             | crate::diagnostics::RoutingDecision::BoundTurn)) => (
             "upstream_rate_limited",
-            "原账号拒绝了当前轮的后续请求。已开始的轮次保留原账号，历史可完整读取时，新用户轮可由可用账号接续",
+            "原账号拒绝了当前轮的后续请求。请恢复原账号，或结束本轮后发送新的用户消息；完整可读历史且工具结果齐全的新用户轮可由备用账号接续。本次后续请求未执行，不会自动换账号重放已开始的轮次",
         ),
         429 => ("upstream_rate_limited", "账号已限流并进入冷却，请稍后重试"),
         400 if a.operation == "models" => (
@@ -1080,7 +1087,13 @@ async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Res
         ),
         _ => ("upstream_error", "上游服务返回错误，未自动重放请求"),
     };
-    let mut response = a.error(status, code, msg);
+    // Preserve the actual upstream 429 in diagnostics, but stop automatic
+    // retry of a tool continuation that requires a new user decision.
+    let local_status = if status == StatusCode::TOO_MANY_REQUESTS && matches!(a.diagnostic.routing,
+        Some(crate::diagnostics::RoutingDecision::ToolContinuation | crate::diagnostics::RoutingDecision::BoundTurn)) {
+        StatusCode::CONFLICT
+    } else { status };
+    let mut response = a.error(local_status, code, msg);
     copy_image_headers(r.headers(), response.headers_mut());
     response
 }
@@ -1365,12 +1378,26 @@ impl Observer {
         Ok(())
     }
 }
-async fn observe_failure(a: &mut Audit, obs: &Observer) {
+async fn observe_failure(a: &mut Audit, obs: &Observer) -> (&'static str, &'static str) {
     a.diagnostic.failure_stage=Some(FailureStage::UpstreamRejected);
     a.diagnostic.details=Some(fusion_report_protocol::FailureDetails {
         terminal_event:obs.terminal_event.map(str::to_owned), upstream_failure:obs.failure_class.map(str::to_owned),
         ..Default::default()
     });
+    let code = if obs.terminal_event == Some("incomplete") {
+        "response_incomplete"
+    } else {
+        "response_failed"
+    };
+    let advice = match obs.failure_class {
+        Some("server") => "上游事件流报告服务端错误，未自动重放请求",
+        Some("authorization") => "上游事件流拒绝授权，该账号需要重新登录",
+        Some("rate_limit") => "上游事件流报告限流或额度限制，未自动重放请求",
+        Some("max_output_tokens") => "上游响应达到输出 Token 限制，未完成",
+        Some("content_filter") => "上游响应因内容过滤未完成",
+        _ if obs.terminal_event == Some("incomplete") => "上游报告响应未完成，未自动重放请求",
+        _ => "上游事件流报告失败，原因未确认，未自动重放请求",
+    };
     if let Some((status, delay)) = obs.failure_signal {
         if let Some(id) = a.account.as_deref() {
             if matches!(status, 401 | 429) {
@@ -1378,6 +1405,7 @@ async fn observe_failure(a: &mut Audit, obs: &Observer) {
             }
         }
     }
+    (code, advice)
 }
 async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: RequestTracking, Json(mut v): Json<Value>) -> Response {
     let mut a = Audit::tracked(ctx, "responses", tracking);
@@ -1668,9 +1696,10 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             }
         }
         if obs.failed {
-            observe_failure(&mut a, &obs).await;
+            let (code, advice) = observe_failure(&mut a, &obs).await;
+            return a.error(StatusCode::BAD_GATEWAY, code, advice);
         }
-        if let Some(response) = obs.completed.filter(|_| !obs.failed) {
+        if let Some(response) = obs.completed {
             a.success();
             return Json(response).into_response();
         }
@@ -1697,8 +1726,14 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     if observed.is_err(){a.status="stream_invalid".into();a.diagnostic.failure_stage=Some(FailureStage::EventValidation);a.advice="上游事件格式错误，未自动重放".into();yield Err(std::io::Error::other("codex_pool: invalid upstream stream"));break;}
                     if let Some(x) = a.diagnostic.execution.as_mut() { x.terminal_received |= obs.terminal; }
                     a.usage=obs.usage.clone();
-                    if obs.terminal{if obs.failed{observe_failure(&mut a, &obs).await;a.status="response_failed".into();a.diagnostic.failure_stage=Some(FailureStage::UpstreamRejected);a.advice="上游返回失败或未完成事件，未自动重放".into();}else{a.success();}}
                     if obs.terminal {
+                        if obs.failed {
+                            let (code, advice) = observe_failure(&mut a, &obs).await;
+                            a.status = code.into();
+                            a.advice = advice.into();
+                        } else {
+                            a.success();
+                        }
                         // The upstream operation has ended. Do not keep its account
                         // occupied while the client consumes the final buffered bytes.
                         drop(upstream);

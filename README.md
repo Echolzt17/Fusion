@@ -2,15 +2,19 @@
 
 # Fusion
 
+**本版新增：豆包独立账号管理（验证中）。** 顶部增加豆包工作区，沿用账号卡，支持独立 Edge 网页与已核验版本的官方 Windows 客户端窗口。两种使用位置分别登录、存储，不导入原客户端凭据；添加后须在新窗口登录，再返回账号卡检查。已实现官方订阅额度查询、缓存及失败保留旧值；真实登录和额度通信仍待验收。Token 仅接受官方计数，缺失保持未知；自动新会话接续尚未开放。关闭、退出或更新前需保存输入并退出受管豆包实例。已安装 Fusion 不会随源码自动更新。见 [接入计划与边界](docs/DOUBAO_POOL_PLAN.md) 和 [维护记录](docs/MAINTENANCE.md)。
+
+本版同时修正 Codex 工具续轮额度拒绝的返回状态和恢复提示；保留真实上游状态及原账号归属。
+
 ### 在熟悉的 Codex 桌面里，有序使用多个账号
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.20 · Windows 10 / 11 x64**
+**当前版本：1.0.21 · Windows 10 / 11 x64**
 
 本版精简账号页，使用立体高亮显示实际使用账号，会员卡直接显示已有到期日期和剩余时间。
 
-[下载 v1.0.20 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.20/Fusion_1.0.20_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.20) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.20 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.20/Fusion_1.0.21_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.20) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 

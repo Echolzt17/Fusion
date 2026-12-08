@@ -1,0 +1,263 @@
+//! Independent official-web account metadata. Never stores cookies or chat content.
+use crate::{now, storage::Store, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+use uuid::Uuid;
+
+const KEY: &str = "doubao-pool/v1/directory";
+pub mod quota;
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub paused: bool,
+    pub verified_at: Option<i64>,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default)]
+    pub quota: Option<quota::Snapshot>,
+    #[serde(default)]
+    pub quota_error: Option<String>,
+    #[serde(default)]
+    pub quota_attempt_at: Option<i64>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Directory {
+    pub version: u32,
+    pub accounts: BTreeMap<String, Account>,
+    pub preferred: Option<String>,
+}
+impl Default for Directory {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            accounts: BTreeMap::new(),
+            preferred: None,
+        }
+    }
+}
+pub struct Pool {
+    store: Arc<Store>,
+    lock: Mutex<()>,
+    key: &'static str,
+}
+impl Pool {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            lock: Mutex::new(()),
+            key: KEY,
+        }
+    }
+    pub fn new_native(store: Arc<Store>) -> Self {
+        Self {
+            store,
+            lock: Mutex::new(()),
+            key: "doubao-native-pool/v1/directory",
+        }
+    }
+    pub fn directory(&self) -> Result<Directory> {
+        let d: Directory = match self.store.get(self.key)? {
+            Some(s) => serde_json::from_str(&s).map_err(|_| "豆包账号目录损坏，已保留原数据")?,
+            None => Directory::default(),
+        };
+        if d.version != 1 {
+            return Err("豆包账号目录来自其他版本，请使用匹配版本".into());
+        }
+        if d.accounts.len() > 100
+            || d.accounts
+                .iter()
+                .any(|(id, a)| !valid_id(id) || id != &a.id)
+            || d.preferred
+                .as_ref()
+                .is_some_and(|id| !d.accounts.contains_key(id))
+        {
+            return Err("豆包账号目录无效，已保留原数据".into());
+        }
+        Ok(d)
+    }
+    fn change<T>(&self, f: impl FnOnce(&mut Directory) -> Result<T>) -> Result<T> {
+        let _guard = self.lock.lock().map_err(|_| "豆包账号操作锁异常")?;
+        let mut d = self.directory()?;
+        let result = f(&mut d)?;
+        self.store.set(
+            self.key,
+            &serde_json::to_string(&d).map_err(|_| "豆包账号保存失败")?,
+        )?;
+        Ok(result)
+    }
+    pub fn add(&self, name: &str) -> Result<Account> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err("账号名称须为 1–60 个可见字符".into());
+        }
+        self.change(|d| {
+            if d.accounts.len() >= 100 {
+                return Err("豆包账号数量已达上限".into());
+            }
+            let a = Account {
+                id: Uuid::new_v4().to_string(),
+                name: name.into(),
+                paused: false,
+                verified_at: None,
+                created_at: now(),
+                identity: None,
+                quota: None,
+                quota_error: None,
+                quota_attempt_at: None,
+            };
+            d.accounts.insert(a.id.clone(), a.clone());
+            Ok(a)
+        })
+    }
+    pub fn account(&self, id: &str) -> Result<Account> {
+        if !valid_id(id) {
+            return Err("豆包账号编号无效".into());
+        }
+        self.directory()?
+            .accounts
+            .remove(id)
+            .ok_or("豆包账号不存在".into())
+    }
+    pub fn select(&self, id: &str) -> Result<()> {
+        self.change(|d| {
+            let a = d.accounts.get(id).ok_or("豆包账号不存在")?;
+            if a.paused || a.verified_at.is_none() {
+                return Err("请先完成账号登录验证并恢复账号".into());
+            }
+            d.preferred = Some(id.into());
+            Ok(())
+        })
+    }
+    pub fn pause(&self, id: &str, paused: bool) -> Result<()> {
+        self.change(|d| {
+            d.accounts.get_mut(id).ok_or("豆包账号不存在")?.paused = paused;
+            if paused && d.preferred.as_deref() == Some(id) {
+                d.preferred = None;
+            }
+            Ok(())
+        })
+    }
+    pub fn verify(&self, id: &str, identity: &str, nickname: &str) -> Result<()> {
+        if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("豆包账号验证结果无效".into());
+        }
+        self.change(|d| {
+            if d.accounts
+                .values()
+                .any(|a| a.id != id && a.identity.as_deref() == Some(identity))
+            {
+                return Err("此豆包账号已经添加，请使用原账号卡".into());
+            }
+            let a = d.accounts.get_mut(id).ok_or("豆包账号不存在")?;
+            if a.identity.as_deref().is_some_and(|old| old != identity) {
+                return Err(
+                    "登录身份与原账号不同，请在官方网页切回原账号；新身份请另行添加".into(),
+                );
+            }
+            a.identity = Some(identity.into());
+            a.verified_at = Some(now());
+            let name: String = nickname
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(60)
+                .collect();
+            if !name.trim().is_empty() {
+                a.name = name;
+            }
+            Ok(())
+        })
+    }
+    pub fn remove(&self, id: &str) -> Result<()> {
+        self.change(|d| {
+            d.accounts.remove(id).ok_or("豆包账号不存在")?;
+            if d.preferred.as_deref() == Some(id) {
+                d.preferred = None;
+            }
+            Ok(())
+        })
+    }
+    pub fn quota_result(&self, id: &str, result: Result<quota::Snapshot>) -> Result<()> {
+        self.change(|d| {
+            let a = d.accounts.get_mut(id).ok_or("豆包账号不存在")?;
+            a.quota_attempt_at = Some(now());
+            match result {
+                Ok(q) => {
+                    a.quota = Some(q);
+                    a.quota_error = None;
+                }
+                Err(error) => {
+                    a.quota_error = Some(error);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+pub fn valid_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identities_are_separate_and_cannot_be_rebound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("pool.sqlite")).unwrap());
+        let p = Pool::new(store.clone());
+        let a = p.add("A").unwrap();
+        let b = p.add("B").unwrap();
+        assert!(p.select(&a.id).is_err());
+        p.verify(&a.id, &"a".repeat(64), "甲").unwrap();
+        p.select(&a.id).unwrap();
+        assert!(p.verify(&b.id, &"a".repeat(64), "duplicate").is_err());
+        assert!(p.verify(&a.id, &"b".repeat(64), "other").is_err());
+        p.pause(&a.id, true).unwrap();
+        assert!(p.directory().unwrap().preferred.is_none());
+        assert!(p.select(&a.id).is_err());
+        p.remove(&a.id).unwrap();
+        assert!(p.account(&a.id).is_err());
+        assert!(p.account("../outside").is_err());
+        assert!(store.accounts().unwrap().is_empty());
+        let reopened = Pool::new(store);
+        assert_eq!(reopened.directory().unwrap().accounts.len(), 1);
+    }
+    #[test]
+    fn future_or_corrupt_directory_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("pool.sqlite")).unwrap());
+        let future = r#"{"version":2,"accounts":{},"preferred":null}"#;
+        store.set(KEY, future).unwrap();
+        let p = Pool::new(store.clone());
+        assert!(p.add("A").is_err());
+        assert_eq!(store.get(KEY).unwrap().unwrap(), future);
+        assert!(!valid_id("00000000-0000-0000-0000-000000000000/../other"));
+    }
+    #[test]
+    fn native_and_web_directories_are_separate_and_failed_quota_keeps_last_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("pool.sqlite")).unwrap());
+        let web = Pool::new(store.clone());
+        let native = Pool::new_native(store);
+        let a = web.add("web").unwrap();
+        assert!(native.directory().unwrap().accounts.is_empty());
+        let b = native.add("native").unwrap();
+        assert!(web.account(&b.id).is_err());
+        assert!(native.account(&a.id).is_err());
+        let q =
+            quota::project(&serde_json::json!({"recognized":true,"remaining":"20","windows":[]}))
+                .unwrap();
+        web.quota_result(&a.id, Ok(q)).unwrap();
+        web.quota_result(&a.id, Err("临时失败".into())).unwrap();
+        let a = web.account(&a.id).unwrap();
+        assert_eq!(a.quota.unwrap().remaining.as_deref(), Some("20"));
+        assert_eq!(a.quota_error.as_deref(), Some("临时失败"));
+    }
+}

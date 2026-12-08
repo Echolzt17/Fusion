@@ -6,7 +6,7 @@ import type { ApiProtocol, ApiRequestLog, ApiSource, CheckResult, ClientId, Clie
 import './client-workspace.css';
 
 export type { ClientId, ClientStatus } from './api-types';
-export type WorkspaceView = ClientId | 'api';
+export type WorkspaceView = ClientId | 'api' | 'doubao';
 
 const clients: Record<ClientId, string> = { codex: 'Codex', claudeCode: 'Claude Code' };
 const protocols: Record<ApiProtocol, string> = { responses: 'OpenAI Responses', messages: 'Anthropic Messages', chatCompletions: 'OpenAI Chat Completions' };
@@ -36,6 +36,7 @@ export function WorkspaceSwitcher({ value, onChange }: { value: WorkspaceView; o
     <RecordSelector label="工作区" value={value} options={[
       { value: 'codex', label: 'Codex' },
       { value: 'claudeCode', label: 'Claude Code' },
+      { value: 'doubao', label: '豆包' },
       { value: 'api', label: 'API' },
     ]} onChange={next => onChange(next as WorkspaceView)} closeOnSelect align="start" triggerIcon={<span className="cw-switch-arrow" aria-hidden="true">
       <svg width="66" height="43" viewBox="0 0 66 43" focusable="false">

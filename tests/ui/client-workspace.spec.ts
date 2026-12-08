@@ -89,7 +89,7 @@ const codex = (page: Page) => workspace(page, 'Codex');
 const official = (page: Page) => workspace(page, 'Claude Code');
 const sourceCard = (page: Page, name = 'Claude 测试来源') => page.getByRole('article', { name: '来源 ' + name, exact: true });
 
-test('the unified workspace dropdown has three English choices and supports keyboard and outside dismissal', async ({ page }) => {
+test('the unified workspace dropdown has four workspace choices and supports keyboard and outside dismissal', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await fixture(page);
   const picker = workspacePicker(page);
@@ -115,8 +115,8 @@ test('the unified workspace dropdown has three English choices and supports keyb
   await expect(page.locator('main > header')).not.toContainText('账号控制台');
   await picker.focus();
   await page.keyboard.press('ArrowDown');
-  await expect(list.getByRole('option')).toHaveCount(3);
-  for (const name of ['Codex', 'Claude Code', 'API']) {
+  await expect(list.getByRole('option')).toHaveCount(4);
+  for (const name of ['Codex', 'Claude Code', '豆包', 'API']) {
     await expect(list.getByRole('option', { name, exact: true })).toBeVisible();
   }
   await page.keyboard.press('End');

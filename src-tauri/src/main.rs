@@ -39,12 +39,16 @@ mod error_reports;
 mod network_kernel;
 mod network_commands;
 mod claude_commands;
+mod doubao_browser;
+mod doubao_commands;
+mod doubao_native;
 
 struct App {
     network: Arc<pool_core::network::Network>,
     pricing: pricing::Pricing,
     api_sources: Arc<pool_core::api_sources::Sources>,
     api_clients: Arc<api_clients::ApiClients>,
+    doubao: Arc<doubao_commands::Doubao>,
     claude_pool: Arc<pool_core::claude_pool::Pool>,
     claude_login: Arc<pool_core::claude_pool::login::Login>,
     api_sources_lock: tokio::sync::RwLock<()>,
@@ -77,6 +81,12 @@ impl CloseIntent {
 }
 fn request_close(app: tauri::AppHandle, exit_app: bool) {
     let a = app.state::<App>();
+    if exit_app {
+        if let Err(error) = a.doubao.ensure_closed() {
+            show_doubao_close_required(&app, &error);
+            return;
+        }
+    }
     let mut close = a.close.lock().unwrap();
     if a.updates.installing.load(std::sync::atomic::Ordering::SeqCst) { return; }
     if !close.request(exit_app) {
@@ -97,6 +107,13 @@ fn request_close(app: tauri::AppHandle, exit_app: bool) {
         let mut exit_work = if exit_app {
             Some(app.state::<App>().updates.freeze_work().await)
         } else { None };
+        if exit_app {
+            if let Err(error) = app.state::<App>().doubao.ensure_closed() {
+                { let mut close=intent.lock().unwrap(); close.running=false; close.exit_app=false; }
+                show_doubao_close_required(&app, &error);
+                return;
+            }
+        }
         oauth.cancel();
         if exit_app {app.state::<App>().claude_login.cancel();app.state::<App>().claude_login.wait_idle().await;}
         let progress = connection.clone();
@@ -127,6 +144,11 @@ fn request_close(app: tauri::AppHandle, exit_app: bool) {
             if exit_work.is_none() { exit_work = Some(app.state::<App>().updates.freeze_work().await); }
             app.state::<App>().claude_login.cancel();
             app.state::<App>().claude_login.wait_idle().await;
+            if let Err(error) = app.state::<App>().doubao.ensure_closed() {
+                if result.is_ok() { let _=app.emit("close-complete", ()); }
+                show_doubao_close_required(&app, &error);
+                return;
+            }
             let closed = app.state::<App>().api_clients.stop_all().await;
             if result.is_ok() { result = closed; }
             if result.is_ok() { result = app.state::<App>().accounts.wait_background_idle().await; }
@@ -154,6 +176,10 @@ fn request_close(app: tauri::AppHandle, exit_app: bool) {
             }
         }
     });
+}
+fn show_doubao_close_required(app: &tauri::AppHandle, message: &str) {
+    if let Some(w)=app.get_webview_window("main") {let _=w.show();let _=w.set_focus();}
+    let _=app.emit("doubao-close-required", message);
 }
 async fn close_connection(
     connection: &Connection,
@@ -654,6 +680,12 @@ async fn export_diagnostics(a: tauri::State<'_, App>, app: tauri::AppHandle) -> 
     .await
 }
 fn main() {
+    #[cfg(all(debug_assertions,windows))]
+    if std::env::args().any(|a|a=="--inspect-doubao-protocol") {
+        if let Err(error)=doubao_browser::inspect_protocol(){eprintln!("隔离协议检查未完成：{error}");std::process::exit(1);}
+        return;
+    }
+
     if std::env::args().any(|a| a == "--verify-update-package") {
         let args: Vec<_> = std::env::args_os().collect();
         let valid = args.len() == 4 && args[1] == "--verify-update-package"
@@ -755,7 +787,9 @@ fn main() {
                 let codex_root = config::codex_config_path()?.parent().ok_or("Codex 数据目录无效")?.to_path_buf();
                 dashboard.clone().start(accounts.store.clone(), codex_root, updates.clone());
                 app.manage(updates.clone());
+                let doubao=Arc::new(doubao_commands::Doubao::new(accounts.store.clone(),data_dir()?.join("doubao-profiles")));
                 app.manage(App {
+                    doubao,
                     network,
                     pricing: pricing::Pricing::new(data_dir()?.join("ai-pricing")),
                     api_sources,
@@ -783,6 +817,7 @@ fn main() {
                 widget::setup(app)?;
                 quota_refresh::start(app.state::<App>().accounts.clone(), updates);
                 claude_commands::start_background(app.handle().clone());
+                doubao_commands::start_background(app.handle().clone());
                 updates::Updates::start(app.handle().clone());
                 let recover =
                     MenuItem::with_id(app, "recover", "恢复官方接入…", true, None::<&str>)?;
@@ -867,6 +902,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            doubao_commands::doubao_pool_status, doubao_commands::doubao_pool_action,
             claude_commands::claude_pool_status,claude_commands::claude_pool_login,
             claude_commands::claude_pool_cancel_login,claude_commands::claude_pool_start,
             claude_commands::claude_pool_stop,claude_commands::claude_pool_account,

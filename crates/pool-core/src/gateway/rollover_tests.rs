@@ -157,8 +157,15 @@ async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_ba
     assert_eq!(initial.status(), StatusCode::OK);
     initial.bytes().await.unwrap();
     let refusal = send(continuation.clone(), "initial-turn").await.unwrap();
-    assert_eq!(refusal.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(!refusal.text().await.unwrap().contains("private quota response marker"));
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    let advice = refusal.text().await.unwrap();
+    assert!(!advice.contains("private quota response marker"));
+    assert!(advice.contains("新的用户消息"));
+    let logs = accounts.store.logs().unwrap();
+    let rejected = logs.iter().find(|log| log.status == "upstream_rate_limited").unwrap();
+    let diagnostic = rejected.diagnostic.as_ref().unwrap();
+    assert_eq!(diagnostic.upstream_status, Some(429));
+    assert_eq!(diagnostic.execution.as_ref().unwrap().local_http_status, Some(409));
     assert_eq!(accounts.store.binding(&binding_key("turn", "initial-turn")).unwrap().as_deref(), Some("a"));
     let cooldown = accounts.store.account("a").unwrap().cooldown_until;
     assert!(cooldown >= reset_at);
@@ -166,7 +173,8 @@ async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_ba
     assert_eq!(accounts.store.account("a").unwrap().cooldown_until, cooldown);
 
     let blocked = send(continuation, "initial-turn").await.unwrap();
-    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    assert!(blocked.text().await.unwrap().contains("新的用户消息"));
     let routed = send(next, "next-turn").await.unwrap();
     assert_eq!(routed.status(), StatusCode::OK);
     routed.bytes().await.unwrap();
@@ -636,6 +644,83 @@ async fn legacy_replay_responses_block_completed_server_error_and_output_eof_ret
         assert!(!logs.contains("PRIVATE_INPUT_CANARY") && !logs.contains("PRIVATE_OUTPUT_CANARY"));
         gateway.abort(); up.abort();
     }
+}
+
+#[tokio::test]
+async fn tool_continuation_reports_upstream_sse_server_error_without_replaying() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    let chat = binding_key("thread", "failed-tool-chat");
+    accounts.store.bind(&chat, "a").unwrap();
+    let sse = concat!(
+        "data: {\"type\":\"response.created\"}\r\n\r\n",
+        "event: error\r\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"PRIVATE_ERROR_CANARY\"}\r\n\r\n"
+    );
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap| {
+        let count = count.clone();
+        async move {
+            assert_eq!(h["chatgpt-account-id"], "chatgpt-a");
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Response::new(Body::from(sse))
+        }
+    }))).await;
+    let context = ctx(accounts.clone(), upstream);
+    let (base, gateway) = serve(router(context.clone())).await;
+    let client = reqwest::Client::new();
+    for (turn_id, stream) in [("stream-turn", true), ("json-turn", false)] {
+        let input = json!([
+            {"role":"user","content":"PRIVATE_INPUT_CANARY"},
+            {"type":"function_call","call_id":"tool","name":"read","arguments":"{}"},
+            {"type":"function_call_output","call_id":"tool","output":"PRIVATE_TOOL_CANARY"}
+        ]);
+        let send = || client.post(format!("{base}/v1/responses"))
+            .bearer_auth("test-key")
+            .header("x-codex-turn-metadata", turn("failed-tool-chat", turn_id))
+            .json(&json!({"input":input,"stream":stream}))
+            .send();
+        let response = send().await.unwrap();
+        let request_id = response.headers()["x-request-id"].to_str().unwrap().to_owned();
+        if stream {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["content-type"], "text/event-stream");
+            assert_eq!(response.text().await.unwrap(), sse);
+        } else {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let error: Value = response.json().await.unwrap();
+            assert_eq!(error["error"]["code"], "response_failed");
+            assert_eq!(error["error"]["retryable"], false);
+            assert!(!error.to_string().contains("PRIVATE_ERROR_CANARY"));
+        }
+        assert_eq!(send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+        let logs = accounts.store.logs().unwrap();
+        let log = logs.iter().find(|log| log.id == request_id).unwrap();
+        assert_eq!(log.status, "response_failed");
+        assert!(log.advice.contains("服务端错误"));
+        let diagnostic = log.diagnostic.as_ref().unwrap();
+        assert_eq!(diagnostic.upstream_status, Some(200));
+        assert_eq!(diagnostic.response_type, Some(ResponseType::Missing));
+        assert_eq!(diagnostic.detected_response_type, Some(ResponseType::Sse));
+        assert_eq!(diagnostic.failure_stage, Some(FailureStage::UpstreamRejected));
+        assert_eq!(diagnostic.routing, Some(crate::diagnostics::RoutingDecision::ToolContinuation));
+        let details = diagnostic.details.as_ref().unwrap();
+        assert_eq!(details.origin.as_deref(), Some("upstream_service"));
+        assert_eq!(details.terminal_event.as_deref(), Some("error"));
+        assert_eq!(details.upstream_failure.as_deref(), Some("server"));
+        let execution = diagnostic.execution.as_ref().unwrap();
+        assert!(execution.terminal_received);
+        let transport = execution.transport.as_ref().unwrap();
+        assert!(!transport.output_event_observed && !transport.tool_call_observed);
+        assert!(!serde_json::to_string(&logs).unwrap().contains("CANARY"));
+        assert_eq!(accounts.store.binding(&binding_key("turn", turn_id)).unwrap().as_deref(), Some("a"));
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(context.scheduler.available(&accounts.store.account("a").unwrap()));
+    gateway.abort();
+    up.abort();
 }
 
 #[tokio::test]

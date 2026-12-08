@@ -1,0 +1,136 @@
+import { test, expect, type Page } from '@playwright/test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+async function setup(page: Page) {
+  await page.addInitScript(() => {
+    const state = { accounts: [] as any[], nativeAccounts:[] as any[],nativeActive:null as string|null,nativePreferred:null as string|null,quotaFailure:false, active: null as string | null, preferred: null as string | null, calls: [] as any[], hold: false, release: null as (() => void) | null, failStop: false, failAddOpen: false };
+    let next = 0;
+    Object.assign(window, { doubaoFixture: state, __TAURI_INTERNALS__: {
+      transformCallback: () => ++next,
+      invoke: async (command: string, args: any = {}) => {
+        state.calls.push({ command, args });
+        switch (command) {
+          case 'accounts': case 'logs': case 'usage': case 'api_client_status': return [];
+          case 'settings': return { port:18765,concurrency:4,fixedAccount:null,selectionPolicy:'auto' };
+          case 'login_status': return {phase:'idle',message:''};
+          case 'connection_status': return {mode:'off',configured:false,recoveryPending:false};
+          case 'service_status': return {running:false,activeRequests:0,requests:[]};
+          case 'scheduling_status': return {policy:'auto',preferredAccountId:null,currentAccountId:null};
+          case 'main_visible': return true;
+          case 'conversation_usage': return {conversations:[]};
+          case 'doubao_pool_status': {const native=args.client==='native';const accounts=native?state.nativeAccounts:state.accounts;const active=native?state.nativeActive:state.active;return {accounts,active,preferred:native?state.nativePreferred:state.preferred,running:!!active,openedCount:accounts.filter(a=>a.opened).length};}
+          case 'doubao_pool_action': {
+            if (state.hold) await new Promise<void>(resolve => { state.release = resolve; });
+            const native=args.client==='native';const accounts=native?state.nativeAccounts:state.accounts;
+            const a=accounts.find(a=>a.id===args.id);
+            switch (args.action) {
+              case 'add': accounts.push({id:(native?'native-':'web-')+'fixture-'+accounts.length,name:args.name,paused:false,verifiedAt:null,opened:true}); if(state.failAddOpen){accounts[accounts.length-1].opened=false;throw new Error('账号已保存；无法打开独立豆包浏览器。请在账号卡重试');} break;
+              case 'verify': a.verifiedAt=Math.floor(Date.now()/1000); break;
+              case 'use': if(!a.verifiedAt)throw new Error('尚未确认登录，请在官方网页完成登录后重试'); if(native){state.nativeActive=a.id;state.nativePreferred=a.id;}else{state.active=a.id;state.preferred=a.id;}a.opened=true;break;
+              case 'refresh': if(state.quotaFailure){a.quotaError='额度查询暂时失败';throw new Error(a.quotaError);}a.quotaError=null;a.quota={updatedAt:Math.floor(Date.now()/1000),remaining:'12.5 万',windows:[{section:'personal',group:'',windowType:1,usedPercent:25,resetAt:null,usedAmount:'250',totalAmount:'1000',unlimited:false,exhausted:false,lessThanOnePercent:false}]};break;
+              case 'pause': a.paused=true;break;
+              case 'resume': a.paused=false;break;
+              case 'remove': if(native)state.nativeAccounts=accounts.filter(item=>item.id!==args.id);else state.accounts=accounts.filter(item=>item.id!==args.id); break;
+              case 'stop': if(state.failStop)throw new Error('请先关闭豆包窗口，再重试');if(native)state.nativeActive=null;else state.active=null;accounts.forEach(a=>a.opened=false);break;
+            }
+            return;
+          }
+          default:return null;
+        }
+      },
+    } });
+  });
+  await page.goto('/');
+  await page.getByRole('combobox',{name:'工作区',exact:true}).click();
+  await page.getByRole('option',{name:'豆包',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'还没有豆包账号'})).toBeVisible();
+}
+async function add(page:Page,name:string){
+  await page.getByRole('button',{name:'添加账号',exact:true}).click();
+  await page.getByRole('textbox',{name:'账号名称'}).fill(name);
+  await page.getByRole('button',{name:'添加并打开'}).click();
+  await expect(page.getByRole('heading',{name,exact:true})).toBeVisible();
+}
+
+test('official web workspace keeps accounts independent and unknown usage honest',async({page})=>{
+  await setup(page);await add(page,'豆包 A');
+  await expect(page.getByText('额度未知 · Token 未采集')).toBeVisible();
+  await page.getByRole('button',{name:'使用此账号',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('尚未确认登录');
+  await page.getByRole('button',{name:'检查登录',exact:true}).click();
+  await page.getByRole('button',{name:'使用此账号',exact:true}).click();
+  await expect(page.locator('.doubao-pool-workspace .active-account')).toContainText('豆包 A');
+  await add(page,'豆包 B');
+  await expect(page.locator('.doubao-pool-workspace .account')).toHaveCount(2);
+  await expect(page.locator('.doubao-pool-workspace .active-account')).toHaveCount(1);
+  const calls=await page.evaluate(()=>(window as any).doubaoFixture.calls);
+  expect(calls.some((c:any)=>['start_pool','claude_pool_start','start_api_connection'].includes(c.command))).toBe(false);
+  await page.getByRole('button',{name:'请求日志',exact:true}).click();
+  await expect(page.getByText('官方网页直接连接豆包，请求和 Token 用量未采集。')).toBeVisible();
+});
+
+test('pending actions deduplicate clicks and failed stop preserves active account',async({page})=>{
+  await setup(page);await add(page,'测试豆包');
+  await page.getByRole('button',{name:'检查登录',exact:true}).click();
+  await page.getByRole('button',{name:'使用此账号',exact:true}).click();
+  await page.evaluate(()=>{const s=(window as any).doubaoFixture;s.hold=true;s.failStop=true;});
+  const close=page.getByRole('button',{name:'关闭账号池',exact:true});
+  await close.click();
+  await expect(page.getByRole('button',{name:'正在处理…',exact:true})).toBeDisabled();
+  await page.evaluate(()=>{const s=(window as any).doubaoFixture;s.hold=false;s.release();});
+  await expect(page.getByRole('alert')).toContainText('请先关闭豆包窗口');
+  await expect(page.locator('.doubao-pool-workspace .active-account')).toContainText('测试豆包');
+  expect(await page.evaluate(()=>(window as any).doubaoFixture.calls.filter((c:any)=>c.command==='doubao_pool_action'&&c.args.action==='stop').length)).toBe(1);
+});
+
+ test('account cards fit narrow light and dark windows',async({page})=>{
+  await setup(page);await add(page,'豆包窗口隔离测试账号');await add(page,'第二个豆包账号');
+  const directory=mkdtempSync(join(tmpdir(),'fusion-doubao-ui-'));
+  for(const dark of [false,true]){
+    await page.evaluate(dark=>{document.documentElement.dataset.theme=dark?'dark':'light';},dark);
+    for(const width of [840,1440]){
+      await page.setViewportSize({width,height:900});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+      await page.screenshot({path:join(directory,`${dark?'dark':'light'}-${width}.png`),fullPage:true});
+    }
+  }
+  console.log('Doubao UI screenshots: '+directory);
+});
+
+test('a saved account remains reviewable when opening its browser fails',async({page})=>{
+  await setup(page);
+  await page.evaluate(()=>{(window as any).doubaoFixture.failAddOpen=true;});
+  await page.getByRole('button',{name:'添加账号',exact:true}).click();
+  await page.getByRole('textbox',{name:'账号名称'}).fill('浏览器失败保留账号');
+  await page.getByRole('button',{name:'添加并打开'}).click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('账号已保存');
+  await expect(page.getByRole('heading',{name:'浏览器失败保留账号'})).toBeVisible();
+  await expect(page.locator('.doubao-pool-workspace .account')).toHaveCount(1);
+});
+
+test('official quota is shown and a failed refresh preserves its previous value',async({page})=>{
+ await setup(page);await add(page,'额度测试');await page.getByRole('button',{name:'检查登录',exact:true}).click();
+ await page.getByRole('button',{name:'刷新 额度测试 额度',exact:true}).click();
+ await expect(page.getByText('可用额度 12.5 万 · Token 未采集')).toBeVisible();
+ await expect(page.getByRole('progressbar',{name:'个人 · 5 小时剩余额度'})).toHaveAttribute('aria-valuenow','75');
+ await page.evaluate(()=>{(window as any).doubaoFixture.quotaFailure=true;});
+ await page.getByRole('button',{name:'刷新 额度测试 额度',exact:true}).click();
+ await expect(page.getByText('可用额度 12.5 万 · Token 未采集')).toBeVisible();
+ await expect(page.getByText(/上次数据/)).toBeVisible();
+});
+test('native and web accounts are managed separately and view changes do not start clients',async({page})=>{
+ await setup(page);await add(page,'网页账号');
+ await page.getByRole('combobox',{name:'豆包使用位置'}).selectOption('native');
+ await expect(page.getByRole('heading',{name:'还没有豆包账号'})).toBeVisible();
+ const before=await page.evaluate(()=>(window as any).doubaoFixture.calls.filter((c:any)=>c.command==='doubao_pool_action').length);
+ await add(page,'原生账号');
+ expect(await page.evaluate(()=>(window as any).doubaoFixture.calls.filter((c:any)=>c.command==='doubao_pool_action'&&c.args.client==='native'&&c.args.action==='add').length)).toBe(1);
+ await expect(page.getByRole('button',{name:'打开官方客户端',exact:true})).toBeVisible();
+ await page.getByRole('combobox',{name:'豆包使用位置'}).selectOption('web');
+ await expect(page.getByRole('heading',{name:'网页账号',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'原生账号',exact:true})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).doubaoFixture.calls.filter((c:any)=>c.command==='doubao_pool_action').length)).toBe(before+1);
+});
