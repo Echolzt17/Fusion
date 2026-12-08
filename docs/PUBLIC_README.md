@@ -6,21 +6,22 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.21 · Windows 10 / 11 x64**
+**当前版本：1.0.22 · Windows 10 / 11 x64**
 
-本版新增豆包独立账号工作区与官方额度查询，并修正 Codex 工具续轮额度拒绝的返回状态和恢复提示。豆包自动接续尚未开放，真实登录与额度通信待验收。
+豆包仅保留 Windows 官方客户端，登录后自动检查绑定，首页常驻显示额度消耗图表。真实登录与额度通信待验收，Token 计数及自动接续尚未开放。
 
-[下载 v1.0.21 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.21/Fusion_1.0.21_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.21) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.22 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.22/Fusion_1.0.22_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.22) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.21 的改进
+## v1.0.22 的改进
 
-- 豆包网页与已核验 Windows 客户端分别使用独立账号目录，支持添加、检查登录、切换、暂停和移除。
-- 官方订阅额度支持手动和后台刷新，失败保留旧快照；没有官方 Token 计数时显示未知。
-- Codex 已开始的工具轮次额度拒绝显示恢复指引，保留归属与防重放；完整可读的新用户轮仍可选备用。
+- 豆包仅保留 Windows 官方客户端入口；旧网页账号数据保留，不迁移登录。
+- 登录后每 30 秒检查待绑定账号，首个验证成功的账号成为首选，自动查询额度。
+- 账号身份不一致时显示绑定提示并阻止误选；不会覆盖原有账号身份。
+- 首页新增常驻额度消耗图表，显示官方已用比例和金额，无数据时显示空态。
 
-豆包自动新会话接续未开放；真实登录、额度通信、Windows 覆盖及应用内升级仍待验收。
+豆包仅支持已核验的 2.38.20 客户端。真实登录、额度通信和覆盖升级继续待实机验收。Token 未采集，自动接续尚未开放。
 
 ## Fusion 能做什么？
 

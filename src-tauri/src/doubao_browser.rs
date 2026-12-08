@@ -87,7 +87,7 @@ impl Browser {
         let session = sessions
             .get(id)
             .cloned()
-            .ok_or("请先打开此账号的官方网页")?;
+            .ok_or("请先打开此账号的官方客户端")?;
         drop(sessions);
         let mut s = session
             .try_lock()
@@ -98,7 +98,7 @@ impl Browser {
         let value = s.identity()?;
         let hash = value["identity"]
             .as_str()
-            .ok_or("尚未确认登录，请在官方网页完成登录后重试")?;
+            .ok_or("尚未确认登录，请在官方客户端完成登录后重试")?;
         Ok((hash.into(), value["name"].as_str().unwrap_or("").into()))
     }
     #[cfg(windows)]
@@ -113,13 +113,13 @@ impl Browser {
         let session = sessions
             .get(id)
             .cloned()
-            .ok_or("请先打开此账号的官方网页，再刷新额度")?;
+            .ok_or("请先打开此账号的官方客户端，再刷新额度")?;
         drop(sessions);
         let mut session = session
             .try_lock()
             .map_err(|_| "此账号正在检查，请稍后刷新额度")?;
         if session.exited() {
-            return Err("请重新打开此账号网页后刷新额度".into());
+            return Err("请重新打开此账号客户端后刷新额度".into());
         }
         let script=format!("(async()=>{{const before=await {IDENTITY_JS};if(!before)return null;const quota=await {QUOTA_JS};const after=await {IDENTITY_JS};if(!after||before.identity!==after.identity)return null;return {{...before,quota}};}})()");
         let value = session.evaluate_official(&script)?;

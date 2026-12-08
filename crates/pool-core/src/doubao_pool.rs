@@ -16,6 +16,8 @@ pub struct Account {
     pub name: String,
     pub paused: bool,
     pub verified_at: Option<i64>,
+    #[serde(default)]
+    pub binding_error: Option<String>,
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
@@ -106,6 +108,7 @@ impl Pool {
                 name: name.into(),
                 paused: false,
                 verified_at: None,
+                binding_error: None,
                 created_at: now(),
                 identity: None,
                 quota: None,
@@ -128,7 +131,7 @@ impl Pool {
     pub fn select(&self, id: &str) -> Result<()> {
         self.change(|d| {
             let a = d.accounts.get(id).ok_or("豆包账号不存在")?;
-            if a.paused || a.verified_at.is_none() {
+            if a.paused || a.verified_at.is_none() || a.binding_error.is_some() {
                 return Err("请先完成账号登录验证并恢复账号".into());
             }
             d.preferred = Some(id.into());
@@ -158,11 +161,12 @@ impl Pool {
             let a = d.accounts.get_mut(id).ok_or("豆包账号不存在")?;
             if a.identity.as_deref().is_some_and(|old| old != identity) {
                 return Err(
-                    "登录身份与原账号不同，请在官方网页切回原账号；新身份请另行添加".into(),
+                    "登录身份与原账号不同，请在官方客户端切回原账号；新身份请另行添加".into(),
                 );
             }
             a.identity = Some(identity.into());
             a.verified_at = Some(now());
+            a.binding_error = None;
             let name: String = nickname
                 .chars()
                 .filter(|c| !c.is_control())
@@ -171,6 +175,16 @@ impl Pool {
             if !name.trim().is_empty() {
                 a.name = name;
             }
+            if d.preferred.is_none() && !a.paused {
+                d.preferred = Some(id.into());
+            }
+            Ok(())
+        })
+    }
+    pub fn binding_failed(&self, id: &str, error: &str) -> Result<()> {
+        self.change(|d| {
+            let a = d.accounts.get_mut(id).ok_or("豆包账号不存在")?;
+            a.binding_error = Some(error.into());
             Ok(())
         })
     }
@@ -228,6 +242,36 @@ mod tests {
         assert!(store.accounts().unwrap().is_empty());
         let reopened = Pool::new(store);
         assert_eq!(reopened.directory().unwrap().accounts.len(), 1);
+    }
+    #[test]
+    fn first_binding_sets_preference_and_failed_recheck_blocks_selection_without_rebinding() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("pool.sqlite")).unwrap());
+        let p = Pool::new_native(store.clone());
+        let a = p.add("A").unwrap();
+        let b = p.add("B").unwrap();
+        p.verify(&a.id, &"a".repeat(64), "甲").unwrap();
+        assert_eq!(
+            p.directory().unwrap().preferred.as_deref(),
+            Some(a.id.as_str())
+        );
+        p.verify(&b.id, &"b".repeat(64), "乙").unwrap();
+        assert_eq!(
+            p.directory().unwrap().preferred.as_deref(),
+            Some(a.id.as_str())
+        );
+        p.binding_failed(&a.id, "登录未确认").unwrap();
+        assert!(p.select(&a.id).is_err());
+        assert!(p.verify(&a.id, &"b".repeat(64), "乙").is_err());
+        assert_eq!(
+            p.account(&a.id).unwrap().identity.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
+        let reopened = Pool::new_native(store);
+        assert!(reopened.select(&a.id).is_err());
+        reopened.verify(&a.id, &"a".repeat(64), "甲").unwrap();
+        reopened.select(&a.id).unwrap();
+        assert!(reopened.account(&a.id).unwrap().binding_error.is_none());
     }
     #[test]
     fn future_or_corrupt_directory_is_preserved() {
