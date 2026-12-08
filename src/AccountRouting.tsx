@@ -1,5 +1,4 @@
-import type { Account, Log } from './PoolTelemetry';
-import type { SelectionPolicy } from './PrioritySelector';
+import type { Log } from './PoolTelemetry';
 
 const selection: Record<string, string> = {
   bound_account: '保留本轮或上下文所属账号',
@@ -33,13 +32,4 @@ export function requestSelectionText(log: Log): string {
 export function latestBusinessRequest(logs: Log[]): Log | undefined {
   return logs.filter(log => log.operation !== 'models').reduce<Log | undefined>((last, log) =>
     !last || (log.startedAt ?? log.at * 1000) > (last.startedAt ?? last.at * 1000) ? log : last, undefined);
-}
-export function AccountRouting({ log, accounts, policy, stale }: { log?: Log; accounts: Account[]; policy: SelectionPolicy; stale: boolean }) {
-  const account = accounts.find(a => a.id === log?.account);
-  return <div className="account-routing" aria-label="账号分配状态">
-    <p>{policy === 'auto' ? '自动分配：新聊天按额度与负载选择；已有聊天在可安全切换且余量不超过 5% 时接力。' : '按所选策略分配；已有聊天仍需满足安全切换条件。'}</p>
-    <p>最近已记录业务请求：<strong>{!log ? '暂无记录' : !log.account ? '未分配账号' : account?.email || '账号已移除'}</strong>{log && <> · {new Date((log.startedAt ?? log.at * 1000)).toLocaleString('zh-CN', { hour12: false })}</>}{stale && ' · 读取失败，保留上次记录'}</p>
-    {log && <p>{requestSelectionText(log)}{log.diagnostic?.execution?.upstreamAttempted === false && '；本次未发送上游'}。</p>}
-    <small>调度首选不代表每条请求的使用账号；并发请求可使用不同账号，逐条归属见请求日志。</small>
-  </div>;
 }

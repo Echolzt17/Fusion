@@ -6,22 +6,21 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.19 · Windows 10 / 11 x64**
+**当前版本：1.0.20 · Windows 10 / 11 x64**
 
-本版明确会员日期的上游核对时间，展示请求账号与选用依据，并支持新聊天自动分配及低额度安全接力。
+本版精简账号页，使用立体高亮显示实际使用账号，会员卡直接显示已有到期日期和剩余时间。
 
-[下载 v1.0.19 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.19/Fusion_1.0.19_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.19) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.20 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.20/Fusion_1.0.20_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.20) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.19 的改进
+## v1.0.20 的改进
 
-- 胶囊从 416×40 缩为 208×40，减少常驻文字。
-- 当前额度用绿色、低额度用橙色，池总额度以紫色 Σ 区分，Token 用紧凑数值显示。
-- 账号、套餐和来源可悬停或展开查看；未知值与覆盖不完整标记保留。
-- Windows 原生悬停区域同步缩小，展开面板和拖动操作保留。
+- 删除账号列表上方的调度说明和卡内调度标签。
+- 立体高亮跟随实际使用账号；并发业务可同时高亮，排队和模型检查不冒充使用。
+- 会员卡显示已有到期日期和剩余时间，移除“待核实”等流程说明。
 
-沿用 1.0.17 的业务修复。真实宿主操作、覆盖安装及应用内升级仍待验收。
+真实续费日期更新、Windows 显示、覆盖安装及应用内升级仍待验收。
 
 ## Fusion 能做什么？
 
@@ -29,7 +28,7 @@ Fusion 是面向 Windows 本机 Codex 桌面客户端的账号池工具。添加
 
 | 需要 | Fusion 提供的能力 |
 | --- | --- |
-| 管理多个账号 | 浏览器授权、套餐与额度展示、暂停/恢复、重新授权；当前首选卡片持续突出 |
+| 管理多个账号 | 浏览器授权、套餐与额度展示、暂停/恢复、重新授权；实际使用账号卡片持续突出 |
 | 按需求选择账号 | 自动、高订阅优先、低订阅优先、高额度优先、低额度优先五种策略 |
 | 同时处理多个任务 | 每账号默认 4 个并发名额；健康首选繁忙时等待，不为并发满频繁换号 |
 | 延续同一本地聊天 | 完整可读历史的新用户轮次可在原账号不可用时后台换号；密文、服务端和图片引用及未完成工具链保持原归属 |

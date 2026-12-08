@@ -812,54 +812,53 @@ test('launch animation only completes after backend success and focus or failure
 });
 
 
-test('account allocation separates scheduling, recent business and in-flight assignments', async ({ page }) => {
+test('account highlight follows assigned requests then recent business without routing prose', async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => {
     const s = (window as any).fixture;
     s.accounts.push({ ...s.accounts[0], id: 'fixture-b', email: 'backup@example.test' });
     s.logs = [
       { ...s.logs[0], id: 'catalog', operation: 'models', at: 100, startedAt: 100000 },
-      { ...s.logs[0], id: 'recent', account: 'fixture-b', at: 90, startedAt: 90000,
-        diagnostic: { selection: 'low_quota_switch', routing: 'portable' } },
+      { ...s.logs[0], id: 'recent', account: 'fixture-b', at: 90, startedAt: 90000 },
       { ...s.logs[0], id: 'slow-finish', at: 95, startedAt: 80000 },
     ];
-    s.service.requests = [{ id: 'active', operation: 'responses', account: 'fixture-a', phase: 'streaming', elapsedMs: 100, idleMs: 0, conversationKey: null }];
+    s.service.requests = [{ id: 'active', operation: 'responses', account: 'fixture-a', phase: 'streaming', elapsedMs: 100 }];
     s.callbacks[s.listeners['main-visible']]({ payload: true });
   });
-  const summary = page.getByLabel('账号分配状态');
-  await expect(summary).toContainText('backup@example.test');
-  await expect(summary).toContainText('候选余量不超过 5%');
   const first = page.locator('.account').filter({ hasText: 'fixture@example.test' });
   const second = page.locator('.account').filter({ hasText: 'backup@example.test' });
-  await expect(first.locator('.account-selection-tags')).toContainText('调度首选');
-  await expect(first.locator('.account-selection-tags')).toContainText('处理中已分配');
-  await expect(second.locator('.account-selection-tags')).toContainText('最近请求');
-  await expect(second.locator('.account-selection-tags')).not.toContainText('调度首选');
+  await expect(page.getByLabel('账号分配状态')).toHaveCount(0);
+  await expect(page.locator('.account-selection-tags')).toHaveCount(0);
+  await expect(first).toHaveClass(/active-account/);
+  await expect(second).not.toHaveClass(/active-account/);
   await page.evaluate(() => {
     const s = (window as any).fixture;
-    s.logs.unshift({ ...s.logs[1], id: 'unassigned', account: null, at: 110, startedAt: 110000, diagnostic: { routing: 'encrypted_history', execution: { upstreamAttempted: false } } });
+    s.service.requests.push({ ...s.service.requests[0], id: 'concurrent', account: 'fixture-b' });
     s.callbacks[s.listeners['main-visible']]({ payload: true });
   });
-  await expect(summary).toContainText('未分配账号');
-  await expect(summary).toContainText('无法安全迁移的密文历史');
-  await expect(summary).toContainText('本次未发送上游');
-  await expect(summary).not.toContainText('backup@example.test');
-  await expect(second.locator('.account-selection-tags')).toHaveCount(0);
+  await expect(second).toHaveClass(/active-account/);
   await page.evaluate(() => {
     const s = (window as any).fixture;
-    s.logs = [{ ...s.logs[0], account: 'fixture-b', diagnostic: undefined }];
+    s.service.requests = [{ id: 'queued', operation: 'responses', account: 'fixture-a', phase: 'queued' }];
     s.callbacks[s.listeners['main-visible']]({ payload: true });
   });
-  await expect(summary).toContainText('历史未记录选用依据');
-  await expect(summary).not.toContainText('已选择额度充足的备用账号');
+  await expect(first).not.toHaveClass(/active-account/);
+  await expect(second).toHaveClass(/active-account/);
+  await page.screenshot({ path: 'test-results/account-current-dark.png', fullPage: true });
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.logs.unshift({ ...s.logs[1], id: 'unassigned', account: null, at: 110, startedAt: 110000 });
+    s.callbacks[s.listeners['main-visible']]({ payload: true });
+  });
+  await expect(page.locator('.account.active-account')).toHaveCount(0);
 });
 
-
-test('backend recent business survives catalog-only polling and explicit null never borrows older accounts', async ({ page }) => {
+test('highlight uses backend recent business when model checks fill the log page', async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => {
     const w = window as any, s = w.fixture, invoke = w.__TAURI_INTERNALS__.invoke;
-    s.routingRecent = { ...s.logs[0], diagnostic: { routing: 'tool_continuation', selection: 'bound_account' } };
+    s.accounts.push({ ...s.accounts[0], id: 'fixture-b', email: 'backup@example.test' });
+    s.routingRecent = { ...s.logs[0], account: 'fixture-b' };
     s.logs = [{ ...s.logs[0], id: 'catalog', operation: 'models' }];
     w.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
       const value = await invoke(command, args);
@@ -867,15 +866,20 @@ test('backend recent business survives catalog-only polling and explicit null ne
     };
     s.callbacks[s.listeners['main-visible']]({ payload: true });
   });
-  const summary = page.getByLabel('账号分配状态');
-  await expect(summary).toContainText('fixture@example.test');
-  await expect(summary).toContainText('工具执行中的续轮保持原账号');
+  const second = page.locator('.account').filter({ hasText: 'backup@example.test' });
+  await expect(second).toHaveClass(/active-account/);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.routingRecent = { ...s.routingRecent, account: 'removed-account' };
+    s.callbacks[s.listeners['main-visible']]({ payload: true });
+  });
+  await expect(page.locator('.account.active-account')).toHaveCount(0);
   await page.evaluate(() => {
     const s = (window as any).fixture;
     s.routingRecent = null;
-    s.logs = [{ id: 'old-business', account: 'fixture-a', operation: 'responses', at: 1 }];
+    s.logs = [{ id: 'old-business', account: 'fixture-b', operation: 'responses', at: 1 }];
     s.callbacks[s.listeners['main-visible']]({ payload: true });
   });
-  await expect(summary).toContainText('暂无记录');
-  await expect(summary).not.toContainText('fixture@example.test');
+  await expect(second).not.toHaveClass(/active-account/);
+  await expect(page.locator('.account').filter({ hasText: 'fixture@example.test' })).toHaveClass(/active-account/);
 });

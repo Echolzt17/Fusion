@@ -54,8 +54,8 @@ test('quota age labels use the ten-minute boundary without inventing a fresh tim
 test('membership countdown keeps days, time and the expiry boundary separate from quota resets',()=>{
   expect(subscriptionRemaining(12*86400+3*3600+24*60+52,0)).toBe('剩余 12 天 03:24:52');
   expect(subscriptionRemaining(1,1)).toBe('剩余 0 天 00:00:01');
-  expect(subscriptionRemaining(1,1000)).toBe('会员有效期待核实');
-  expect(subscriptionRemaining(1,2000)).toBe('会员有效期待核实');
+  expect(subscriptionRemaining(1,1000)).toBe('剩余 0 天 00:00:00');
+  expect(subscriptionRemaining(1,2000)).toBe('剩余 0 天 00:00:00');
 });
 
 test('account cards tick locally and distinguish missing, past and free membership dates',async({page})=>{
@@ -65,13 +65,13 @@ test('account cards tick locally and distinguish missing, past and free membersh
   const expiry=page.locator('.subscription-expiry');
   await expect(expiry).toHaveCount(3);
   await expect(expiry.nth(0)).toContainText('剩余 12 天 03:24:52');
-  await expect(expiry.nth(0)).toContainText('授权记录');
+  await expect(expiry.nth(0)).not.toContainText('授权记录');
   await expect(expiry.nth(0).locator('time')).toHaveAttribute('datetime','2026-11-15T07:24:52.000Z');
   await expect(expiry.nth(1)).toContainText('到期时间未知');
-  await expect(expiry.nth(2)).toContainText('会员有效期待核实');
-  await expect(expiry.nth(2)).toContainText('不代表当前会员已失效');
-  await expect(expiry.nth(2)).toContainText('额度刷新不代表会员日期已重新核对');
-  await expect(expiry.nth(0)).toContainText('上游核对：');
+  await expect(expiry.nth(2).locator('time')).toHaveAttribute('datetime','2026-11-03T03:00:00.000Z');
+  await expect(expiry.nth(2)).not.toContainText('待核实');
+  await expect(expiry.nth(2)).not.toContainText('剩余');
+  await expect(page.locator('.subscription-source')).toHaveCount(0);
   await expect(page.locator('.account').nth(2).locator('.badge')).toHaveText('可用');
   await page.clock.fastForward(2000);
   await expect(expiry.nth(0)).toContainText('剩余 12 天 03:24:50');
