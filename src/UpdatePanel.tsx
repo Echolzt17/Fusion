@@ -137,7 +137,7 @@ export function UpdateDialog({ controller: c }: { controller: Controller }) {
         {(c.error || s?.message) && <p className="update-error" role="alert">{c.error || s?.message}</p>}
         {s?.resumeMessage && <p className="update-error" role="alert">{s.resumeMessage}</p>}
       </div>
-      <p className="update-caution">账号池已关闭时，更新不会关闭或重启 Codex。账号池开启时，请先完成任务并保存输入；更新前会等待在途请求完成、恢复原接入并关闭 Codex。更新后账号池保持关闭，点击“启动账号池”才打开 Codex。</p>
+      <p className="update-caution">账号池已关闭时，更新不会关闭或重启 Codex。账号池开启时，请先完成任务并保存输入；更新前会等待在途请求完成、恢复原接入并关闭 Codex。更新会关闭 Fusion 管理的豆包窗口，30 秒后结束其残留后台；请先完成生成并保存输入。更新后账号池保持关闭，点击“启动账号池”才打开 Codex。</p>
       <div className="update-card-actions">
         <button className="update-later" disabled={!!s?.installing} onClick={() => void c.dismiss()}>稍后更新</button>
         <button className="update-now" disabled={c.busy || c.checking || !s?.version} onClick={() => void c.install()}>{c.busy ? '更新进行中…' : failed ? '重试更新' : '立即更新'}</button>

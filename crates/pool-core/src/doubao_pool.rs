@@ -18,6 +18,8 @@ pub struct Account {
     pub verified_at: Option<i64>,
     #[serde(default)]
     pub binding_error: Option<String>,
+    #[serde(default)]
+    pub login_required: bool,
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
@@ -42,6 +44,75 @@ impl Default for Directory {
             accounts: BTreeMap::new(),
             preferred: None,
         }
+    }
+}
+impl Directory {
+    /// Choose only at pool startup. This does not change a window's account
+    /// or authorize a new request in an existing conversation.
+    pub fn startup_account(&self, at: i64) -> Option<&Account> {
+        let mut accounts: Vec<_> = self.accounts.values().filter(|a| !a.paused).collect();
+        accounts.sort_by_key(|a| {
+            (
+                a.identity.is_none(),
+                a.binding_error.is_some(),
+                self.preferred.as_deref() != Some(&a.id),
+                a.created_at,
+                a.id.as_str(),
+            )
+        });
+        let first = *accounts.first()?;
+        let Some(windows) = Self::fresh_personal_windows(first, at) else {
+            return Some(first);
+        };
+        if !windows.iter().all(|w| w.exhausted && !w.unlimited) {
+            return Some(first);
+        }
+        accounts
+            .into_iter()
+            .skip(1)
+            .find(|candidate| {
+                Self::fresh_personal_windows(candidate, at).is_some_and(|other| {
+                    windows.len() == other.len()
+                        && windows.iter().all(|w| {
+                            other
+                                .iter()
+                                .filter(|o| o.group == w.group && o.window_type == w.window_type)
+                                .count()
+                                == 1
+                        })
+                        && other.iter().all(|w| {
+                            !w.exhausted
+                                && (w.unlimited || w.used_percent.is_some_and(|p| p < 100.0))
+                        })
+                })
+            })
+            .or(Some(first))
+    }
+    fn fresh_personal_windows(account: &Account, at: i64) -> Option<&[quota::Window]> {
+        if account.identity.is_none()
+            || account.binding_error.is_some()
+            || account.quota_error.is_some()
+        {
+            return None;
+        }
+        let quota = account.quota.as_ref()?;
+        let windows = &quota.windows;
+        if !(0..600).contains(&at.saturating_sub(quota.updated_at))
+            || windows.is_empty()
+            || windows.iter().any(|w| {
+                w.section != "personal"
+                    || w.group.is_empty()
+                    || !w.reset_at.is_some_and(|reset| reset > at)
+                    || windows
+                        .iter()
+                        .filter(|o| o.group == w.group && o.window_type == w.window_type)
+                        .count()
+                        != 1
+            })
+        {
+            return None;
+        }
+        Some(windows)
     }
 }
 pub struct Pool {
@@ -109,6 +180,7 @@ impl Pool {
                 paused: false,
                 verified_at: None,
                 binding_error: None,
+                login_required: false,
                 created_at: now(),
                 identity: None,
                 quota: None,
@@ -167,6 +239,7 @@ impl Pool {
             a.identity = Some(identity.into());
             a.verified_at = Some(now());
             a.binding_error = None;
+            a.login_required = false;
             let name: String = nickname
                 .chars()
                 .filter(|c| !c.is_control())
@@ -181,10 +254,11 @@ impl Pool {
             Ok(())
         })
     }
-    pub fn binding_failed(&self, id: &str, error: &str) -> Result<()> {
+    pub fn binding_failed(&self, id: &str, error: &str, login_required: bool) -> Result<()> {
         self.change(|d| {
             let a = d.accounts.get_mut(id).ok_or("豆包账号不存在")?;
             a.binding_error = Some(error.into());
+            a.login_required = login_required;
             Ok(())
         })
     }
@@ -221,6 +295,43 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_prefers_the_existing_account_unless_fresh_matching_quota_proves_an_alternative() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = Pool::new_native(Arc::new(
+            Store::open(&temp.path().join("test.sqlite")).unwrap(),
+        ));
+        let first = pool.add("A").unwrap();
+        let backup = pool.add("B").unwrap();
+        pool.verify(&first.id, &"a".repeat(64), "A").unwrap();
+        pool.verify(&backup.id, &"b".repeat(64), "B").unwrap();
+        let quota = |used, group| {
+            quota::project(&serde_json::json!({"recognized":true,"windows":[
+                {"section":"personal","group":group,"windowType":1,"usedPercent":used,"resetAt":now()+7200}
+            ]}))
+        };
+        pool.quota_result(&first.id, quota(100, "功能")).unwrap();
+        pool.quota_result(&backup.id, quota(8, "其他功能")).unwrap();
+        let choice = || {
+            pool.directory()
+                .unwrap()
+                .startup_account(now())
+                .unwrap()
+                .id
+                .clone()
+        };
+        assert_eq!(choice(), first.id);
+        pool.quota_result(&backup.id, quota(8, "功能")).unwrap();
+        assert_eq!(choice(), backup.id);
+        let d = pool.directory().unwrap();
+        assert_eq!(d.preferred.as_deref(), Some(first.id.as_str()));
+        assert_eq!(d.startup_account(now() + 601).unwrap().id, first.id);
+        pool.quota_result(&backup.id, Err("temporary".into()))
+            .unwrap();
+        assert_eq!(choice(), first.id);
+        pool.pause(&first.id, true).unwrap();
+        assert_eq!(choice(), backup.id);
+    }
     #[test]
     fn identities_are_separate_and_cannot_be_rebound() {
         let dir = tempfile::tempdir().unwrap();
@@ -260,7 +371,7 @@ mod tests {
             p.directory().unwrap().preferred.as_deref(),
             Some(a.id.as_str())
         );
-        p.binding_failed(&a.id, "登录未确认").unwrap();
+        p.binding_failed(&a.id, "登录未确认", false).unwrap();
         assert!(p.select(&a.id).is_err());
         assert!(p.verify(&a.id, &"b".repeat(64), "乙").is_err());
         assert_eq!(

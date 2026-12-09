@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 async function setup(page: Page) {
   await page.addInitScript(() => {
-    const state = { accounts: [] as any[], nativeAccounts:[] as any[],nativeActive:null as string|null,nativePreferred:null as string|null,quotaFailure:false, active: null as string | null, preferred: null as string | null, calls: [] as any[], hold: false, release: null as (() => void) | null, failStop: false, failAddOpen: false };
+    const state = { accounts: [] as any[], nativeAccounts:[] as any[],nativeActive:null as string|null,nativePreferred:null as string|null,pendingStart:null as string|null,projects:[] as any[],quotaFailure:false, active: null as string | null, preferred: null as string | null, calls: [] as any[], hold: false, release: null as (() => void) | null, failStop: false, failAddOpen: false };
     let next = 0;
     Object.assign(window, { doubaoFixture: state, __TAURI_INTERNALS__: {
       transformCallback: () => ++next,
@@ -20,7 +20,7 @@ async function setup(page: Page) {
           case 'scheduling_status': return {policy:'auto',preferredAccountId:null,currentAccountId:null};
           case 'main_visible': return true;
           case 'conversation_usage': return {conversations:[]};
-          case 'doubao_pool_status': {const native=args.client==='native';const accounts=native?state.nativeAccounts:state.accounts;const active=native?state.nativeActive:state.active;return {accounts,active,preferred:native?state.nativePreferred:state.preferred,running:!!active,openedCount:accounts.filter(a=>a.opened).length};}
+          case 'doubao_pool_status': {const native=args.client==='native';const accounts=native?state.nativeAccounts:state.accounts;const active=native?state.nativeActive:state.active;return {accounts,active,preferred:native?state.nativePreferred:state.preferred,pendingStart:state.pendingStart,projects:state.projects,running:!!active,openedCount:accounts.filter(a=>a.opened).length};}
           case 'doubao_pool_action': {
             if (state.hold) await new Promise<void>(resolve => { state.release = resolve; });
             const native=args.client==='native';const accounts=native?state.nativeAccounts:state.accounts;
@@ -28,6 +28,9 @@ async function setup(page: Page) {
             switch (args.action) {
               case 'add': accounts.push({id:(native?'native-':'web-')+'fixture-'+accounts.length,name:args.name,paused:false,verifiedAt:null,opened:true}); if(state.failAddOpen){accounts[accounts.length-1].opened=false;throw new Error('账号已保存；无法打开独立豆包浏览器。请在账号卡重试');} break;
               case 'verify': a.verifiedAt=Math.floor(Date.now()/1000);a.bindingError=null;if(native&&!state.nativePreferred)state.nativePreferred=a.id; break;
+              case 'start': {const chosen=accounts.find(a=>a.id===state.nativePreferred) ?? accounts.find(a=>!a.paused);chosen.opened=true;if(!chosen.verifiedAt||chosen.bindingError){state.pendingStart=chosen.id;throw new Error('尚未确认登录');}state.nativeActive=chosen.id;break;}
+              case 'addProject': state.projects.push({id:'project-1',accountId:args.id,name:args.name,directory:args.path});break;
+              case 'removeProject': state.projects=state.projects.filter(p=>p.id!==args.id);break;
               case 'use': if(!a.verifiedAt)throw new Error('尚未确认登录，请在官方网页完成登录后重试'); if(native){state.nativeActive=a.id;state.nativePreferred=a.id;}else{state.active=a.id;state.preferred=a.id;}a.opened=true;break;
               case 'refresh': if(state.quotaFailure){a.quotaError='额度查询暂时失败';throw new Error(a.quotaError);}a.quotaError=null;a.quota={updatedAt:Math.floor(Date.now()/1000),remaining:'12.5 万',windows:[{section:'personal',group:'',windowType:1,usedPercent:25,resetAt:null,usedAmount:'250',totalAmount:'1000',unlimited:false,exhausted:false,lessThanOnePercent:false}]};break;
               case 'pause': a.paused=true;break;
@@ -127,7 +130,7 @@ test('only desktop is exposed and consumption stays visible before official data
  await expect(page.getByRole('region',{name:'豆包额度消耗'})).toBeVisible();
  await add(page,'客户端账号');
  await expect(page.getByRole('button',{name:'打开官方客户端',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'启动账号池',exact:true})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'启动账号池',exact:true})).toBeEnabled();
  await page.getByRole('button',{name:'检查登录',exact:true}).click();
  await expect(page.getByRole('button',{name:'启动账号池',exact:true})).toBeEnabled();
  await page.getByRole('button',{name:'刷新 客户端账号 额度',exact:true}).click();
@@ -136,4 +139,41 @@ test('only desktop is exposed and consumption stays visible before official data
  await expect(graph.getByText('已用 25%',{exact:true})).toBeVisible();
  const calls=await page.evaluate(()=>(window as any).doubaoFixture.calls.filter((c:any)=>c.command.startsWith('doubao_pool_')));
  expect(calls.every((c:any)=>c.args.client==='native')).toBe(true);
+});
+
+
+test('one click starts backend selection and completes automatically after login',async({page})=>{
+ await setup(page);await add(page,'启动重试账号');
+ await page.evaluate(()=>{const a=(window as any).doubaoFixture.nativeAccounts[0];a.opened=false;a.bindingError='豆包浏览器未及时响应';});
+ await expect(page.getByRole('button',{name:'启动账号池',exact:true})).toBeEnabled();
+ await page.getByRole('button',{name:'启动账号池',exact:true}).click();
+ const calls=await page.evaluate(()=>(window as any).doubaoFixture.calls);
+ expect(calls.some((c:any)=>c.command==='doubao_pool_action'&&c.args.action==='start'&&c.args.id===null)).toBe(true);
+ await expect(page.getByRole('heading',{name:'等待豆包登录确认'})).toBeVisible();
+ await expect(page.getByText('正在核验 启动重试账号 的登录状态')).toBeVisible();
+ await expect(page.getByText('请在 启动重试账号 的官方窗口登录原账号')).toHaveCount(0);
+ await page.evaluate(()=>{(window as any).doubaoFixture.nativeAccounts[0].loginRequired=true;});
+ await expect(page.getByText('请在 启动重试账号 的官方窗口登录原账号')).toBeVisible();
+ await page.evaluate(()=>{const s=(window as any).doubaoFixture;s.nativeAccounts[0].bindingError=null;s.nativeActive=s.pendingStart;s.pendingStart=null;});
+ await expect(page.getByRole('heading',{name:'账号池已启动'})).toBeVisible();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('local projects retain their original account when the active account changes',async({page})=>{
+ await setup(page);await add(page,'项目原账号');
+ await page.getByRole('button',{name:'检查登录',exact:true}).click();
+ await page.getByRole('button',{name:'添加本机项目',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'添加豆包本机项目'});
+ await dialog.getByLabel('项目名称').fill('项目 A');
+ await dialog.getByLabel('本机目录').fill('C:/fixture/project');
+ await dialog.getByRole('button',{name:'保存项目'}).click();
+ await add(page,'项目备用账号');
+ await page.evaluate(()=>{const s=(window as any).doubaoFixture;s.nativeActive=s.nativeAccounts[1].id;});
+ const projects=page.getByRole('region',{name:'豆包本机项目'});
+ await expect(projects).toContainText('项目原账号');
+ await expect(projects).toContainText('C:/fixture/project');
+ await projects.getByRole('button',{name:'查看原账号项目'}).click();
+ expect(await page.evaluate(()=>(window as any).doubaoFixture.calls.some((c:any)=>c.args.action==='openProjectOwner'&&c.args.id==='project-1'))).toBe(true);
+ await page.getByRole('button',{name:'查看豆包项目'}).first().click();
+ expect(await page.evaluate(()=>(window as any).doubaoFixture.calls.some((c:any)=>c.args.action==='openOfficialProjects'&&c.args.id==='native-fixture-0'))).toBe(true);
 });

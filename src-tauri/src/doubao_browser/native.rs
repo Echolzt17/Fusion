@@ -14,7 +14,6 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle, LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL,
-            WAIT_OBJECT_0,
         },
         Security::{
             Authorization::{
@@ -26,13 +25,14 @@ use windows::{
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                SetInformationJobObject, QueryInformationJobObject, JobObjectBasicAccountingInformation,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Pipes::CreatePipe,
             Threading::{
                 CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-                ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+                ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
                 EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTUPINFOEXW,
@@ -128,7 +128,7 @@ fn quote(s: &std::ffi::OsStr) -> String {
 }
 pub(super) struct Session {
     _job: Owned,
-    process: Owned,
+    _process: Owned,
     input: File,
     replies: mpsc::Receiver<Value>,
     next: u64,
@@ -324,7 +324,7 @@ impl Session {
             .map_err(|_| "无法启动浏览器管道读取")?;
         Ok(Self {
             _job: job,
-            process,
+            _process: process,
             input,
             replies,
             next: 0,
@@ -333,9 +333,79 @@ impl Session {
         })
     }
     pub(super) fn exited(&self) -> bool {
-        unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        unsafe { QueryInformationJobObject(Some(self._job.0), JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32, None) }.is_ok() && info.ActiveProcesses == 0
+    }
+    pub(super) fn ready(&mut self) -> Result<()> {
+        self.call_with_timeout("Browser.getVersion", json!({}), None, Duration::from_secs(60))?;
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn close(&mut self) -> Result<()> { self.close_owned(false) }
+    pub(super) fn close_for_update(&mut self) -> Result<()> { self.close_owned(true) }
+    fn close_owned(&mut self, for_update: bool) -> Result<()> {
+        if self.exited() { return Ok(()); }
+        if self.native_client {
+            let _ = self.native_window(true);
+        } else {
+            let _ = self.call("Browser.close", json!({}), None);
+        }
+        let until = Instant::now() + Duration::from_secs(if for_update { 30 } else { 15 });
+        while !self.exited() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !self.exited() && for_update {
+            // Only this session's owned job, never a PID/name-wide kill. The
+            // update confirmation asks users to finish work and save input.
+            unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self._job.0, 1) }
+                .map_err(|_| "无法结束受管豆包后台，更新已停止，请退出豆包后重试")?;
+            let until = Instant::now() + Duration::from_secs(10);
+            while !self.exited() && Instant::now() < until { std::thread::sleep(Duration::from_millis(100)); }
+        }
+        if !self.exited() {
+            return Err("豆包尚未完整退出，请保存输入、等待生成结束并从豆包菜单退出后重试".into());
+        }
+        Ok(())
+    }
+    fn native_window(&self, close: bool) -> Result<()> {
+        use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM},
+            System::{Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}, JobObjects::IsProcessInJob},
+            UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, GetClassNameW, GetWindowTextLengthW, GetWindow, GW_OWNER, ShowWindow, SW_RESTORE, SetForegroundWindow, IsWindowVisible, PostMessageW, WM_CLOSE}};
+        use windows::core::BOOL;
+        struct Search { job: HANDLE, posted: bool, close: bool }
+        unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+            let search = &mut *(param.0 as *mut Search);
+            let mut class = [0u16; 128];
+            let n = GetClassNameW(hwnd, &mut class);
+            if GetWindow(hwnd, GW_OWNER).ok().is_some_and(|owner| !owner.is_invalid()) || GetWindowTextLengthW(hwnd) == 0 || !String::from_utf16_lossy(&class[..n.max(0) as usize]).starts_with("Chrome_WidgetWin_") { return true.into(); }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true.into(); };
+            let process = Owned(process);
+            let mut owned = BOOL(0);
+            if IsProcessInJob(process.0, Some(search.job), &mut owned).is_ok() && owned.as_bool() {
+                if search.close {
+                    search.posted = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+                } else {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                    search.posted = IsWindowVisible(hwnd).as_bool();
+                }
+                if search.posted { return false.into(); }
+            }
+            true.into()
+        }
+        let mut search = Search { job: self._job.0, posted: false, close };
+        unsafe { let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize)); }
+        if !search.posted { return Err("豆包主窗口尚未就绪，请稍后重试打开".into()); }
+        Ok(())
     }
     fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
+        self.call_with_timeout(method, params, session, Duration::from_secs(if method == "Runtime.evaluate" { 20 } else { 8 }))
+    }
+    fn call_with_timeout(&mut self, method: &str, params: Value, session: Option<&str>, timeout: Duration) -> Result<Value> {
         if self.broken {
             return Err("豆包浏览器连接未恢复，请保存输入并关闭该窗口后重新打开".into());
         }
@@ -351,15 +421,19 @@ impl Session {
             self.broken = true;
             return Err("豆包浏览器连接已关闭".into());
         }
-        let until =
-            Instant::now() + Duration::from_secs(if method == "Runtime.evaluate" { 20 } else { 8 });
+        let until = Instant::now() + timeout;
         loop {
             let v = match self
                 .replies
                 .recv_timeout(until.saturating_duration_since(Instant::now()))
             {
                 Ok(v) => v,
-                Err(_) => {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Keep the pipe usable. A later explicit check gets a new id;
+                    // late replies are discarded, never replay the timed-out command.
+                    return Err("豆包客户端响应超时，请稍后重试打开或检查登录".into());
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     self.broken = true;
                     return Err("豆包浏览器未及时响应，请保存输入并关闭该窗口后重新打开".into());
                 }
@@ -383,8 +457,12 @@ impl Session {
                     a.iter().find(|t| {
                         t["type"] == "page"
                             && t["url"].as_str().is_some_and(|u| {
-                                u.starts_with("https://www.doubao.com/")
-                                    || self.native_client && u.starts_with("doubao://doubao-chat/")
+                                if self.native_client {
+                                    u.starts_with("doubao://doubao-chat/")
+                                        || u.starts_with("chrome://doubao-chat/")
+                                } else {
+                                    u.starts_with("https://www.doubao.com/")
+                                }
                             })
                     })
                 })
@@ -420,12 +498,33 @@ impl Session {
         }
     }
     pub(super) fn activate(&mut self) -> Result<()> {
+        if self.native_client { return self.native_window(false); }
         let target = self.target()?;
         self.call("Target.activateTarget", json!({"targetId":target}), None)?;
         Ok(())
     }
     pub(super) fn identity(&mut self) -> Result<Value> {
+        if self.native_client {
+            let native = self.evaluate_official(super::NATIVE_IDENTITY_JS)?;
+            if matches!(native["status"].as_str(), Some("verified" | "signedOut")) {
+                return Ok(native);
+            }
+        }
         self.evaluate_official(super::IDENTITY_JS)
+    }
+    pub(super) fn open_projects(&mut self) -> Result<()> {
+        // Installed biz.pak 7784 defines /workspace/:id?, and 7524
+        // uses /workspace for the official “我的项目列表” menu.
+        let expected = "location.origin === 'chrome://doubao-chat' && location.pathname === '/workspace'";
+        if self.evaluate_official(expected)? == true { return Ok(()); }
+        let started = self.evaluate_official(
+            "(()=>{if(location.origin!=='chrome://doubao-chat')return false;setTimeout(()=>location.assign('/workspace'),100);return true;})()"
+        )?;
+        if started == true {
+            std::thread::sleep(Duration::from_millis(350));
+            if self.evaluate_official(expected)? == true { return Ok(()); }
+        }
+        Err("豆包未进入项目列表，请在原账号窗口打开「我的项目列表」".into())
     }
     pub(super) fn evaluate_official(&mut self, expression: &str) -> Result<Value> {
         let target = self.target()?;
@@ -542,6 +641,31 @@ mod tests {
         result.unwrap();
     }
     #[test]
+    fn delayed_reply_does_not_permanently_disable_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::launch(&edge().unwrap(), dir.path(), "about:blank", true).unwrap();
+        session.ready().unwrap();
+        let target = session.call("Target.createTarget", json!({"url":"about:blank"}), None).unwrap();
+        let attached = session.call("Target.attachToTarget", json!({"targetId":target["targetId"],"flatten":true}), None).unwrap();
+        let sid = attached["sessionId"].as_str().unwrap();
+        let result = session.call_with_timeout("Runtime.evaluate", json!({
+            "expression":"new Promise(resolve=>setTimeout(()=>resolve('public fixture'),200))",
+            "awaitPromise":true,"returnByValue":true
+        }), Some(sid), Duration::from_millis(10));
+        assert!(result.is_err());
+        assert!(!session.broken);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(session.call("Browser.getVersion", json!({}), None).unwrap()["product"].is_string());
+        let other_dir = tempfile::tempdir().unwrap();
+        let mut other = Session::launch(&edge().unwrap(), other_dir.path(), "about:blank", true).unwrap();
+        other.ready().unwrap();
+        session.close_for_update().unwrap();
+        assert!(session.exited());
+        assert!(!other.exited());
+        assert!(other.call("Browser.getVersion", json!({}), None).unwrap()["product"].is_string());
+        other.close().unwrap();
+    }
+    #[test]
     #[ignore = "Explicit installed Doubao probe; fresh temporary profile, no saved login or user requests"]
     fn installed_doubao_private_profile_probe() {
         let executable = PathBuf::from(
@@ -551,6 +675,7 @@ mod tests {
         private_directory(dir.path()).unwrap();
         let mut session = Session::launch(&executable, dir.path(), "about:blank", false).unwrap();
         let result = (|| -> Result<()> {
+            session.ready()?;
             if crate::doubao_native::discover()?.canonicalize().ok()
                 != executable.canonicalize().ok()
             {
@@ -600,12 +725,35 @@ mod tests {
             if session.evaluate_official("location.origin")? != "chrome://doubao-chat" {
                 return Err("native evaluation origin mismatch".into());
             }
+            let native_login = session.evaluate_official(super::super::NATIVE_IDENTITY_JS)?;
+            println!("Native login bridge on a fresh temporary profile: {}", native_login["status"].as_str().unwrap_or("unavailable"));
+            if native_login.get("identity").is_some() {
+                return Err("fresh temporary profile unexpectedly returned an identity".into());
+            }
+            session.native_window(false)?;
+            session.open_projects()?;
+            if session.evaluate_official("localStorage.setItem('fusion-public-reopen-fixture','public-fixture'); true")? != true {
+                return Err("temporary native profile fixture could not be written".into());
+            }
+            // Chromium commits DOM storage asynchronously. Allow its ordinary
+            // commit before the same shutdown path used during updates.
+            std::thread::sleep(Duration::from_secs(6));
+            session.close_for_update()?;
+            assert!(session.exited(), "update close must drain the whole owned job");
+            let mut reopened = Session::launch(&executable, dir.path(), "about:blank", false)?;
+            reopened.set_native(true);
+            reopened.ready()?;
+            let retained = reopened.evaluate_official("localStorage.getItem('fusion-public-reopen-fixture') === 'public-fixture'")? == true;
+            reopened.close_for_update()?;
+            if !retained {
+                return Err("temporary native profile data was lost on reopen".into());
+            }
             Ok(())
         })();
         if session.call("Browser.close", json!({}), None).is_err() {
             // Only this explicitly created temporary, headless fixture handle.
             unsafe {
-                let _ = windows::Win32::System::Threading::TerminateProcess(session.process.0, 1);
+                let _ = windows::Win32::System::Threading::TerminateProcess(session._process.0, 1);
             }
         }
         let until = Instant::now() + Duration::from_secs(10);
@@ -637,8 +785,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let running = Arc::new(AtomicBool::new(true));
-        let signed_in = Arc::new(AtomicBool::new(true));
-        let (server_running, server_signed_in) = (running.clone(), signed_in.clone());
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let (server_running, server_state) = (running.clone(), state.clone());
         let worker = std::thread::spawn(move || {
             while server_running.load(Ordering::SeqCst) {
                 if let Ok((mut stream, _)) = listener.accept() {
@@ -648,10 +796,11 @@ mod tests {
                     let profile = String::from_utf8_lossy(&request[..n])
                         .starts_with("GET /passport/account/info/v2/?account_sdk_source=web&aid=497858&device_platform=web&sdk_version=2.2.11-doubao.0 ");
                     let body = if profile {
-                        if server_signed_in.load(Ordering::SeqCst) {
-                            r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"1234567890123456789","sec_user_id":"public-fixture-identity","name":"Fixture","cookie":"never-export"}}"#
-                        } else {
-                            r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"0","sec_user_id":"","name":"Anonymous device"}}"#
+                        match server_state.load(Ordering::SeqCst) {
+                            0 => r#"{"code":0,"data":{"device_id":"fake-device","data":{"user_id_str":"1234567890123456789","sec_user_id":"public-fixture-identity","name":"Fixture","cookie":"never-export"}}}"#,
+                            1 => r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"0","sec_user_id":"","name":"Anonymous device"}}"#,
+                            2 => r#"{"code":100,"device_id":"fake-device"}"#,
+                            _ => r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"1234567","sec_user_id":""}}"#,
                         }
                     } else {
                         "<!doctype html><title>Public fixture</title>"
@@ -683,7 +832,7 @@ mod tests {
             let request = json!({"expression":script,"awaitPromise":true,"returnByValue":true,"timeout":18000});
             let value = browser.call("Runtime.evaluate", request.clone(), Some(session))?;
             let value = &value["result"]["value"];
-            if value["name"] != "Fixture"
+            if value["status"] != "verified" || value["name"] != "Fixture"
                 || value["identity"].as_str().map(str::len) != Some(64)
                 || value.to_string().contains("public-fixture-identity")
                 || value.to_string().contains("1234567890123456789")
@@ -691,10 +840,21 @@ mod tests {
             {
                 return Err("临时站点身份投影未通过".into());
             }
-            signed_in.store(false, Ordering::SeqCst);
-            let value = browser.call("Runtime.evaluate", request, Some(session))?;
-            if !value["result"]["value"].is_null() {
-                return Err("未登录状态不应生成身份".into());
+            for (fixture, expected) in [(1, "signedOut"), (2, "unavailable"), (3, "unavailable")] {
+                state.store(fixture, Ordering::SeqCst);
+                let reply = browser.call("Runtime.evaluate", request.clone(), Some(session))?;
+                let value = &reply["result"]["value"];
+                if value["status"] != expected || value.get("identity").is_some() {
+                    return Err("匿名登录状态与核验失败没有被正确区分".into());
+                }
+            }
+            // Read the desktop callback through the same projection. The
+            // fixture's numeric ID must match the previously saved web hash.
+            let native_script = super::super::NATIVE_IDENTITY_JS.replace("chrome://doubao-chat", &origin);
+            let expression = format!("(async()=>{{window.neotix={{account:{{getLoginUser:async()=>({{isOK:true,data:{{isLogin:true,userId:'1234567890123456789',userName:'Fixture'}}}})}}}};return await {native_script};}})()");
+            let native = browser.call("Runtime.evaluate", json!({"expression":expression,"awaitPromise":true,"returnByValue":true}), Some(session))?;
+            if native["result"]["value"] != *value {
+                return Err("客户端登录身份与原有账号哈希不一致".into());
             }
             Ok(())
         })();

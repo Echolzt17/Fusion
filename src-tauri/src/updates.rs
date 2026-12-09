@@ -700,7 +700,8 @@ async fn install(app: &tauri::AppHandle, updates: &Updates, manifest: Value, mut
     }).await?;
     ensure_install_space(&directory)?;
     updates.phase("closing");
-    a.doubao.ensure_closed()?;
+    let doubao = a.doubao.clone();
+    blocking(move || doubao.close_for_update()).await?;
     a.api_clients.stop_all().await?;
     let (connection, progress, store) = (a.connection.clone(), a.connection.clone(), a.accounts.store.clone());
     close_for_update(&connection, move || {

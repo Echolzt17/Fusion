@@ -13,6 +13,12 @@ mod native;
 #[cfg(windows)]
 use native::Session;
 
+pub enum IdentityCheck {
+    Verified { hash: String, name: String },
+    SignedOut,
+    Unavailable,
+}
+
 pub struct Browser {
     root: PathBuf,
     native_client: bool,
@@ -75,11 +81,16 @@ impl Browser {
             false,
         )?;
         session.set_native(self.native_client);
-        sessions.insert(id.into(), Arc::new(Mutex::new(session)));
-        Ok(())
+        let session = Arc::new(Mutex::new(session));
+        sessions.insert(id.into(), session.clone());
+        drop(sessions);
+        // Publish ownership before waiting: a slow startup must not disappear
+        // from status or be killed by dropping its job on a readiness timeout.
+        let result = session.lock().map_err(|_| "豆包会话锁异常")?.ready();
+        result
     }
     #[cfg(windows)]
-    pub fn verify(&self, id: &str) -> Result<(String, String)> {
+    pub fn verify(&self, id: &str) -> Result<IdentityCheck> {
         let sessions = self
             .sessions
             .try_lock()
@@ -96,10 +107,28 @@ impl Browser {
             return Err("豆包窗口已关闭，请重新打开后检查登录".into());
         }
         let value = s.identity()?;
-        let hash = value["identity"]
-            .as_str()
-            .ok_or("尚未确认登录，请在官方客户端完成登录后重试")?;
-        Ok((hash.into(), value["name"].as_str().unwrap_or("").into()))
+        Ok(match value["status"].as_str() {
+            Some("verified") => match value["identity"].as_str() {
+                Some(hash) => IdentityCheck::Verified {
+                    hash: hash.into(),
+                    name: value["name"].as_str().unwrap_or("").into(),
+                },
+                None => IdentityCheck::Unavailable,
+            },
+            Some("signedOut") => IdentityCheck::SignedOut,
+            _ => IdentityCheck::Unavailable,
+        })
+    }
+    #[cfg(windows)]
+    pub fn open_projects(&self, id: &str) -> Result<()> {
+        let session = self.sessions.try_lock().map_err(|_| "豆包窗口正在处理，请稍后重试")?
+            .get(id).cloned().ok_or("请先打开项目所属账号")?;
+        let result = session.try_lock().map_err(|_| "豆包账号正在检查，请稍后重试")?.open_projects();
+        result
+    }
+    #[cfg(not(windows))]
+    pub fn open_projects(&self, _: &str) -> Result<()> {
+        Err("豆包官方项目入口仅支持 Windows".into())
     }
     #[cfg(windows)]
     pub fn quota(
@@ -121,15 +150,19 @@ impl Browser {
         if session.exited() {
             return Err("请重新打开此账号客户端后刷新额度".into());
         }
-        let script=format!("(async()=>{{const before=await {IDENTITY_JS};if(!before)return null;const quota=await {QUOTA_JS};const after=await {IDENTITY_JS};if(!after||before.identity!==after.identity)return null;return {{...before,quota}};}})()");
-        let value = session.evaluate_official(&script)?;
-        let identity = value["identity"]
+        let before = session.identity()?;
+        let identity = before["identity"]
             .as_str()
-            .ok_or("登录状态未确认或查询期间身份变化，未保存额度")?;
-        let snapshot = pool_core::doubao_pool::quota::project(&value["quota"])?;
+            .ok_or("暂未核验豆包登录状态，未查询额度")?;
+        let value = session.evaluate_official(QUOTA_JS)?;
+        let after = session.identity()?;
+        if after["identity"].as_str() != Some(identity) {
+            return Err("查询期间未能确认原账号，未保存额度".into());
+        }
+        let snapshot = pool_core::doubao_pool::quota::project(&value)?;
         Ok((
             identity.into(),
-            value["name"].as_str().unwrap_or("").into(),
+            after["name"].as_str().unwrap_or("").into(),
             snapshot,
         ))
     }
@@ -151,6 +184,17 @@ impl Browser {
         }
         Ok(())
     }
+    #[cfg(windows)]
+    pub fn close_all_for_update(&self) -> Result<()> {
+        let sessions = self.sessions.try_lock().map_err(|_| "豆包窗口正在处理，请稍后重试")?
+            .values().cloned().collect::<Vec<_>>();
+        for session in sessions {
+            session.try_lock().map_err(|_| "豆包正在检查，请稍后重试关闭")?.close_for_update()?;
+        }
+        self.ensure_closed()
+    }
+    #[cfg(not(windows))]
+    pub fn close_all_for_update(&self) -> Result<()> { self.ensure_closed() }
     pub fn remove_profile(&self, id: &str) -> Result<()> {
         if self.opened()?.iter().any(|a| a == id) {
             return Err("请先关闭此账号的全部豆包窗口，再移除账号".into());
@@ -179,7 +223,7 @@ impl Browser {
         Err("豆包独立网页目前仅支持 Windows".into())
     }
     #[cfg(not(windows))]
-    pub fn verify(&self, _: &str) -> Result<(String, String)> {
+    pub fn verify(&self, _: &str) -> Result<IdentityCheck> {
         Err("豆包独立网页目前仅支持 Windows".into())
     }
     #[cfg(not(windows))]
@@ -228,27 +272,59 @@ fn reject_links_shallow(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Doubao 2.38.20's own desktop login check. Resources 7232 and 7920 use
+// the callback result's isOK, data.isLogin and data.userId. Only the derived
+// account hash and display name leave the verified official page.
+const NATIVE_IDENTITY_JS: &str = r#"(async()=>{
+ const unavailable={status:'unavailable'};
+ if(location.origin!=='chrome://doubao-chat')return unavailable;
+ let timer;
+ try{
+  const account=window.neotix?.account;
+  if(typeof account?.getLoginUser!=='function')return unavailable;
+  const reply=await Promise.race([
+   account.getLoginUser(),
+   new Promise(resolve=>{timer=setTimeout(resolve,2500);})
+  ]);
+  if(reply?.isOK!==true)return unavailable;
+  const user=reply.data;
+  if(user?.isLogin===false)return {status:'signedOut'};
+  if(user?.isLogin!==true)return unavailable;
+  const id=user.userId;
+  if(!(typeof id==='string'&&/^[1-9][0-9]{0,39}$/.test(id)||Number.isSafeInteger(id)&&id>0))return unavailable;
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('fusion-doubao-v1:'+String(id)));
+  const name=typeof user.userName==='string'?user.userName:user.nickName;
+  return {status:'verified',identity:Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join(''),name:typeof name==='string'?name.slice(0,60):''};
+ }catch{return unavailable;}finally{clearTimeout(timer);}
+})()"#;
+
 // Runs only in the official top-level origin. No cookies, prompts or chat data
 // are returned. Unknown responses remain unknown, never guessed as signed in.
 // Endpoint and signed-in predicate checked against installed 2.38.20 public
 // biz.pak resource 7212 (account SDK); no client credential files are accessed.
 const IDENTITY_JS: &str = r#"(async()=>{
- if(location.origin!=='https://www.doubao.com')return null;
+ const unavailable={status:'unavailable'};
+ if(location.origin!=='https://www.doubao.com')return unavailable;
  try {
-  const r=await fetch('/passport/account/info/v2/?account_sdk_source=web&aid=497858&device_platform=web&sdk_version=2.2.11-doubao.0',{credentials:'same-origin',redirect:'error',signal:AbortSignal.timeout(5000)});
-  if(!r.ok||!r.body)return null;
+  const r=await fetch('/passport/account/info/v2/?account_sdk_source=web&aid=497858&device_platform=web&sdk_version=2.2.11-doubao.0',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+  if(!r.ok||!r.body)return unavailable;
   const reader=r.body.getReader(),decoder=new TextDecoder();let text='',size=0;
-  for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){void reader.cancel();return null;}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();
-  const p=JSON.parse(text);
-  if(p.code!==0 && p.code!==undefined)return null;
-  let d=p;for(let i=0;i<4&&d&&typeof d==='object'&&!Object.hasOwn(d,'device_id');i++)d=d.data;
-  if(!d||typeof d!=='object')return null;
-  const id=d.user_id_str||d.user_id;
-  if(!id || !['string','number'].includes(typeof id) || typeof id==='number'&&(!Number.isSafeInteger(id)||id<=0)||typeof id==='string'&&!/^[1-9][0-9]{0,39}$/.test(id))return null;
-  if(typeof d.sec_user_id!=='string'||!d.sec_user_id.trim())return null;
-  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('fusion-doubao-v1:'+String(id)));
-  return {identity:Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join(''),name:typeof d.name==='string'?d.name.slice(0,60):''};
- }catch{return null;}
+  for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){void reader.cancel();return unavailable;}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();
+  const userId=id=>typeof id==='string'&&/^[1-9][0-9]{0,39}$/.test(id)||Number.isSafeInteger(id)&&id>0;
+  const absent=v=>v==null||v===''||v===0||v==='0';
+  let d=JSON.parse(text), leaf;
+  for(let i=0;i<5&&d&&typeof d==='object'&&!Array.isArray(d);i++,d=d.data){
+   if(d.code!==0&&d.code!==undefined)return unavailable;
+   leaf=d;
+   const id=userId(d.user_id_str)?d.user_id_str:d.user_id;
+   if(!userId(id)||typeof d.sec_user_id!=='string'||!d.sec_user_id.trim())continue;
+   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('fusion-doubao-v1:'+String(id)));
+   return {status:'verified',identity:Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join(''),name:typeof d.name==='string'?d.name.slice(0,60):''};
+  }
+  if(leaf&&(typeof leaf.device_id==='string'&&leaf.device_id.trim()||Number.isSafeInteger(leaf.device_id)&&leaf.device_id>0)
+     && absent(leaf.user_id_str)&&absent(leaf.user_id)&&absent(leaf.sec_user_id))return {status:'signedOut'};
+  return unavailable;
+ }catch{return unavailable;}
 })()"#;
 
 // Public official web SDK: membership quota summary, product_line=membership.
@@ -299,9 +375,10 @@ pub fn inspect_protocol() -> Result<()> {
         .lock()
         .map_err(|_| "窗口锁异常")?
         .evaluate_official(SCHEMA_OBSERVER_JS)?;
-    println!("ISOLATED_NATIVE_WINDOW_READY: 请在新打开的豆包隔离窗口自行登录，然后打开一个已有的纯文本聊天。无需发送新消息；完成后请关闭此隔离窗口。");
+    println!("ISOLATED_NATIVE_WINDOW_READY: 请在新打开的豆包隔离窗口自行登录，打开「我的项目列表」和一个已有的纯文本聊天。无需发送新消息；完成后请退出此隔离实例。");
     let mut last = String::new();
     let mut quota_checked = false;
+    let mut last_login = String::new();
     loop {
         std::thread::sleep(Duration::from_secs(2));
         let mut session = session.lock().map_err(|_| "窗口锁异常")?;
@@ -312,12 +389,14 @@ pub fn inspect_protocol() -> Result<()> {
         // that document, so reinstall the idempotent hook after navigation.
         // Never navigate or resend a user message to recover observation.
         let _ = session.evaluate_official(SCHEMA_OBSERVER_JS);
-        if !quota_checked
-            && session
-                .identity()
-                .ok()
-                .is_some_and(|v| v["identity"].is_string())
-        {
+        let login = session.identity().ok()
+            .and_then(|v| v["status"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unavailable".into());
+        if login != last_login {
+            println!("LOGIN_CHECK: {login}");
+            last_login.clone_from(&login);
+        }
+        if !quota_checked && login == "verified" {
             println!("LOGIN_VERIFIED: 已确认隔离窗口登录，未导出凭据或账号身份。");
             let script=format!("(async()=>{{const q=await {QUOTA_JS};return {{recognized:q?.recognized===true,windows:Array.isArray(q?.windows)?q.windows.length:0}};}})()");
             if let Ok(v) = session.evaluate_official(&script) {
@@ -341,13 +420,33 @@ const SCHEMA_OBSERVER_JS: &str = r#"(()=>{
  if(!['https://www.doubao.com','chrome://doubao-chat'].includes(location.origin))return false;
  if(window.__fusionProtocolShapeV1)return true;
  const state={items:[]};Object.defineProperty(window,'__fusionProtocolShapeV1',{value:state});
- const allowed=path=>/^\/(alice\/commerce\/sale\/subscription\/quota\/summary\/|alice\/message\/list(?:\/v2)?|im\/message\/chain_by_block|im\/thread\/list|im\/thread\/info)\/?$/.test(path);
+ const allowed=path=>/^\/(alice\/commerce\/sale\/subscription\/quota\/summary\/|alice\/message\/list(?:\/v2)?|im\/message\/chain_by_block|im\/thread\/list|im\/thread\/info|im\/project\/list)\/?$/.test(path);
+ const sendRoute=path=>/^\/(chat\/completion|samantha\/chat\/completion|chat\/async\/chunk_stream|im\/conversation\/create|im\/message\/send_rate_limit)\/?$/.test(path);
+ const trusted=url=>['https://www.doubao.com','chrome://doubao-chat','doubao://doubao-chat'].includes(url.origin) || url.protocol==='doubao:'&&url.hostname==='doubao-chat';
  const shape=(v,depth=0)=>{if(v===null)return 'null';if(Array.isArray(v))return {type:'array',sample:v.length&&depth<5?shape(v[0],depth+1):null};if(typeof v!=='object')return typeof v;if(depth>=4)return 'object';const out={};for(const k of Object.keys(v).slice(0,20)){if(/token|cookie|auth|secret|password/i.test(k)){out['redacted-field']='redacted';continue;}if(!/^[a-zA-Z_][a-zA-Z0-9_]{0,70}$/.test(k))continue;out[k]=shape(v[k],depth+1);}return out;};
- const save=(path,status,value)=>{if(state.items.length>=20)return;const code=typeof value?.code==='number'?value.code:null;const item={path,status,code,schema:shape(value)};if(JSON.stringify(item).length<=16000&&JSON.stringify(state.items).length+JSON.stringify(item).length<=60000&&!state.items.some(i=>JSON.stringify(i)===JSON.stringify(item)))state.items.push(item);};
+ const record=item=>{if(state.items.length<20&&JSON.stringify(item).length<=16000&&JSON.stringify(state.items).length+JSON.stringify(item).length<=60000&&!state.items.some(i=>JSON.stringify(i)===JSON.stringify(item)))state.items.push(item);};
+ const save=(path,status,value)=>{const code=typeof value?.code==='number'?value.code:null;record({path,status,code,schema:shape(value)});};
  const original=window.fetch;
- window.fetch=async function(...args){const response=await Reflect.apply(original,this,args);try{const path=new URL(args[0] instanceof Request?args[0].url:String(args[0]),location.href).pathname;if(allowed(path)){const clone=response.clone();void(async()=>{const reader=clone.body?.getReader();if(!reader)return;let size=0,text='';const decoder=new TextDecoder();for(;;){const r=await reader.read();if(r.done)break;size+=r.value.length;if(size>1048576){void reader.cancel();return;}text+=decoder.decode(r.value,{stream:true});}text+=decoder.decode();try{save(path,response.status,JSON.parse(text));}catch{}})().catch(()=>{});}}catch{}return response;};
+ window.fetch=async function(...args){
+  const response=await Reflect.apply(original,this,args);
+  try{
+   const url=new URL(args[0] instanceof Request?args[0].url:String(args[0]),location.href),path=url.pathname;
+   if(!trusted(url))return response;
+   if(sendRoute(path)){record({path,status:response.status,stream:response.headers.get('content-type')?.startsWith('text/event-stream')===true});return response;}
+   if(allowed(path)){const clone=response.clone();void(async()=>{const reader=clone.body?.getReader();if(!reader)return;let size=0,text='';const decoder=new TextDecoder();for(;;){const r=await reader.read();if(r.done)break;size+=r.value.length;if(size>1048576){void reader.cancel();return;}text+=decoder.decode(r.value,{stream:true});}text+=decoder.decode();try{save(path,response.status,JSON.parse(text));}catch{}})().catch(()=>{});}
+  }catch{}
+  return response;
+ };
  const open=XMLHttpRequest.prototype.open;
- XMLHttpRequest.prototype.open=function(method,url,...rest){const path=new URL(String(url),location.href).pathname;if(allowed(path))this.addEventListener('load',()=>{try{if(this.responseType==='json')save(path,this.status,this.response);else if((this.responseType===''||this.responseType==='text')&&this.responseText.length<=1048576)save(path,this.status,JSON.parse(this.responseText));}catch{}});return Reflect.apply(open,this,[method,url,...rest]);};
+ XMLHttpRequest.prototype.open=function(method,value,...rest){
+  const url=new URL(String(value),location.href),path=url.pathname;
+  if(trusted(url)&&sendRoute(path)){
+   const observe=()=>{if(this.readyState===2)record({path,status:this.status,stream:this.getResponseHeader('content-type')?.startsWith('text/event-stream')===true});};
+   this.addEventListener('readystatechange',observe);
+   this.addEventListener('loadend',()=>this.removeEventListener('readystatechange',observe),{once:true});
+  }else if(trusted(url)&&allowed(path))this.addEventListener('load',()=>{try{if(this.responseType==='json')save(path,this.status,this.response);else if((this.responseType===''||this.responseType==='text')&&this.responseText.length<=1048576)save(path,this.status,JSON.parse(this.responseText));}catch{}},{once:true});
+  return Reflect.apply(open,this,[method,value,...rest]);
+ };
  return true;
 })()"#;
 

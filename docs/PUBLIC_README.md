@@ -6,22 +6,22 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.22 · Windows 10 / 11 x64**
+**当前版本：1.0.23 · Windows 10 / 11 x64**
 
-豆包仅保留 Windows 官方客户端，登录后自动检查绑定，首页常驻显示额度消耗图表。真实登录与额度通信待验收，Token 计数及自动接续尚未开放。
+豆包增加一键选号、登录核验和项目入口。Fusion 更新会处理受管豆包窗口。
 
-[下载 v1.0.22 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.22/Fusion_1.0.22_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.22) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.23 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.23/Fusion_1.0.23_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.23) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.22 的改进
+## v1.0.23 的改进
 
-- 豆包仅保留 Windows 官方客户端入口；旧网页账号数据保留，不迁移登录。
-- 登录后每 30 秒检查待绑定账号，首个验证成功的账号成为首选，自动查询额度。
-- 账号身份不一致时显示绑定提示并阻止误选；不会覆盖原有账号身份。
-- 首页新增常驻额度消耗图表，显示官方已用比例和金额，无数据时显示空态。
+- 豆包点击「启动账号池」后自动选号。账号登录确认后继续启动，已运行的独立窗口可重新拉起。近期额度明确耗尽且有同类可用备用时，启动可选择备用账号。
+- 改善登录核验提示。核验暂不可用时显示检查状态，官方客户端确认未登录时才提示登录。
+- 添加豆包官方项目入口和 Fusion 本机项目记录。项目以原账号打开，本机记录保存目录和账号归属。
+- 应用内更新前会关闭受管豆包窗口。请先完成生成并保存输入。等待 30 秒后，Fusion 会结束受管会话残留的后台进程，核验退出后继续安装。
 
-豆包仅支持已核验的 2.38.20 客户端。真实登录、额度通信和覆盖升级继续待实机验收。Token 未采集，自动接续尚未开放。
+豆包登录保留和官方额度通信仍待实机验收。自动额度选号发生在启动时。
 
 ## Fusion 能做什么？
 
