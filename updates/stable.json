@@ -1,11 +1,11 @@
 {
-  "version": "1.0.22",
-  "notes": "# Fusion 1.0.22\n\n## 本次重点\n\n- 豆包仅保留官方 Windows 客户端入口，移除网页使用位置；旧网页账号和登录数据原样保留，不迁移凭据。\n- 登录后后台每 30 秒检查待绑定账号，首个验证成功的账号自动成为首选，并查询官方额度；也可手动检查登录。\n- 使用前复核实际身份。身份不一致时显示绑定提示并停止该账号的活动标记，不覆盖原身份；恢复原账号后可重新验证。\n- 豆包首页新增常驻额度消耗图表，显示官方已用比例与原始金额；无数据保留空态，查询失败或过期显示上次数据。\n\n## 使用说明\n\n- 添加账号后，在独立官方客户端窗口自行登录。原有客户端登录不会自动导入。\n- 原生接入只支持已核验的 2.38.20 客户端。关闭或更新 Fusion 前，请保存输入、等待生成结束并退出受管豆包实例。\n\n## 验收边界\n\n- 真实豆包登录绑定、额度通信及客户端显示仍待实机验收；Token 缺少官方计数保持未知，自动跨账号新会话接续尚未开放。\n- Windows 10/11 覆盖安装与应用内升级仍按实际结果记录；正式发布不代表这些实机项目已通过。\n",
-  "pub_date": "2026-12-08T12:41:17.174Z",
+  "version": "1.0.23",
+  "notes": "# Fusion 1.0.23\n\n## 本次重点\n\n- 豆包点击「启动账号池」后自动选号。账号登录确认后继续启动，已运行的独立窗口可重新拉起。近期额度明确耗尽且有同类可用备用时，启动可选择备用账号。\n- 改善登录核验提示。核验暂不可用时显示检查状态，官方客户端确认未登录时才提示登录。\n- 添加豆包官方项目入口和 Fusion 本机项目记录。项目以原账号打开，本机记录保存目录和账号归属。\n- 应用内更新前会关闭受管豆包窗口。请先完成生成并保存输入。等待 30 秒后，Fusion 会结束受管会话残留的后台进程，核验退出后继续安装。\n\n## 当前支持范围\n\n- 原生接入支持已核验的豆包 2.38.20。真实账号登录保留、官方额度通信及 Windows 应用内升级仍待实机验收。\n- 额度选号发生在启动时。聊天中途自动接力与 Token 采集仍待验证。\n",
+  "pub_date": "2026-12-09T06:31:24.584Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.22/Fusion_1.0.22_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWV3aU5sYmFWVXBwVUhXSnNkSXdTcjExZlJtNFJJN1B0bFBjR05QWnQ2TFcyVzY0MEJqR1VFb1BkSFlnUFpTQTRNY3UvdGRoQzBtS3d2c21yV1F2NlFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzMzNjQ5CWZpbGU6RnVzaW9uXzEuMC4yMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjIyCmROVWJHYXJyNGwzZmQ4UUNUY0tGWHFEaGx2TlY5OE50M2ppK2VyRTc1aXNham5OZTZoTkdKTkUxdUdjbGxpWDEyMjZVcGs1dDhqakVWSnduUVVjNUFBPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.23/Fusion_1.0.23_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWRMVm9hZUdQYVRyeXdoOGR0eDlzdFNNRkVvZ2xOSEVWbTJqQ2RRWURGQmFQRzV6WlBmOWpjbDlRYlh5bGJqOWowMlVWb1ZPN3VLVUFhSXdnUWw5cVFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Nzk3ODY5CWZpbGU6RnVzaW9uXzEuMC4yM194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjIzCjBsazNYRVF4Y3ltZTZoRGJFR25xS00wRUJ4ZjdGcVVtY3prUXZRKzRwNGtxWEh0bmxqRjljMk9WUS8rczN0bis0UU9XcU5FS3lGUlB2c2hvbFpWWkRRPT0K"
     }
   }
 }
