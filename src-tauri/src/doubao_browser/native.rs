@@ -24,17 +24,17 @@ use windows::{
         },
         System::{
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, QueryInformationJobObject, JobObjectBasicAccountingInformation,
-                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             },
             Pipes::CreatePipe,
             Threading::{
                 CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-                ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-                CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-                EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+                ResumeThread, TerminateProcess, UpdateProcThreadAttribute, CREATE_NO_WINDOW,
+                CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+                LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTUPINFOEXW,
             },
         },
@@ -242,6 +242,7 @@ impl Session {
         startup.lpAttributeList = list;
         let mut info = PROCESS_INFORMATION::default();
         let program = wide(exe);
+        let working_dir = exe.parent().filter(|_| native_exe).map(wide);
         let mut environment = Vec::<u16>::new();
         for name in [
             "APPDATA",
@@ -279,7 +280,11 @@ impl Session {
                     | CREATE_UNICODE_ENVIRONMENT
                     | CREATE_SUSPENDED,
                 Some(environment.as_ptr().cast()),
-                None,
+                PCWSTR(
+                    working_dir
+                        .as_ref()
+                        .map_or(std::ptr::null(), |dir| dir.as_ptr()),
+                ),
                 &startup.StartupInfo,
                 &mut info,
             )
@@ -306,12 +311,19 @@ impl Session {
                     let mut frame = Vec::new();
                     // Bound a CDP frame without reading unlimited data into memory.
                     let read = (&mut reader).take(128 * 1024 + 1).read_until(0, &mut frame);
-                    if read.is_err()
-                        || frame.is_empty()
-                        || frame.len() > 128 * 1024
-                        || frame.last() != Some(&0)
-                    {
+                    if read.is_err() || frame.is_empty() {
                         break;
+                    }
+                    if frame.last() != Some(&0) {
+                        // Discard oversized unsolicited frames without breaking
+                        // the pipe or accumulating their contents in memory.
+                        if !matches!(reader.skip_until(0), Ok(n) if n > 0) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if frame.len() > 128 * 1024 {
+                        continue;
                     }
                     frame.pop();
                     if let Ok(v) = serde_json::from_slice::<Value>(&frame) {
@@ -334,19 +346,56 @@ impl Session {
     }
     pub(super) fn exited(&self) -> bool {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        unsafe { QueryInformationJobObject(Some(self._job.0), JobObjectBasicAccountingInformation,
-            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-            std::mem::size_of_val(&info) as u32, None) }.is_ok() && info.ActiveProcesses == 0
+        unsafe {
+            QueryInformationJobObject(
+                Some(self._job.0),
+                JobObjectBasicAccountingInformation,
+                (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+                None,
+            )
+        }
+        .is_ok()
+            && info.ActiveProcesses == 0
     }
     pub(super) fn ready(&mut self) -> Result<()> {
-        self.call_with_timeout("Browser.getVersion", json!({}), None, Duration::from_secs(60))?;
+        self.call_with_timeout(
+            "Browser.getVersion",
+            json!({}),
+            None,
+            Duration::from_secs(60),
+        )?;
+        if self.native_client {
+            self.wait_for_native_interface()?;
+        }
         Ok(())
     }
+    fn wait_for_native_interface(&mut self) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let ready = self.evaluate_official(
+                "Array.from(document.querySelectorAll('button, [role=button], textarea, [contenteditable=true]')).some(element => element.getClientRects().length > 0)",
+            )?;
+            if ready == true {
+                return self.native_window(false);
+            }
+            if Instant::now() >= until {
+                return Err("豆包窗口已打开，但主界面尚未绘制。请稍后重试打开".into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
     #[cfg(test)]
-    pub(super) fn close(&mut self) -> Result<()> { self.close_owned(false) }
-    pub(super) fn close_for_update(&mut self) -> Result<()> { self.close_owned(true) }
+    pub(super) fn close(&mut self) -> Result<()> {
+        self.close_owned(false)
+    }
+    pub(super) fn close_for_update(&mut self) -> Result<()> {
+        self.close_owned(true)
+    }
     fn close_owned(&mut self, for_update: bool) -> Result<()> {
-        if self.exited() { return Ok(()); }
+        if self.exited() {
+            return Ok(());
+        }
         if self.native_client {
             let _ = self.native_window(true);
         } else {
@@ -362,7 +411,9 @@ impl Session {
             unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self._job.0, 1) }
                 .map_err(|_| "无法结束受管豆包后台，更新已停止，请退出豆包后重试")?;
             let until = Instant::now() + Duration::from_secs(10);
-            while !self.exited() && Instant::now() < until { std::thread::sleep(Duration::from_millis(100)); }
+            while !self.exited() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         if !self.exited() {
             return Err("豆包尚未完整退出，请保存输入、等待生成结束并从豆包菜单退出后重试".into());
@@ -370,42 +421,87 @@ impl Session {
         Ok(())
     }
     fn native_window(&self, close: bool) -> Result<()> {
-        use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM},
-            System::{Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}, JobObjects::IsProcessInJob},
-            UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, GetClassNameW, GetWindowTextLengthW, GetWindow, GW_OWNER, ShowWindow, SW_RESTORE, SetForegroundWindow, IsWindowVisible, PostMessageW, WM_CLOSE}};
         use windows::core::BOOL;
-        struct Search { job: HANDLE, posted: bool, close: bool }
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            System::{
+                JobObjects::IsProcessInJob,
+                Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            },
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetWindow, GetWindowTextLengthW,
+                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
+                ShowWindow, GW_OWNER, SW_RESTORE, WM_CLOSE,
+            },
+        };
+        struct Search {
+            job: HANDLE,
+            posted: bool,
+            close: bool,
+        }
         unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
             let search = &mut *(param.0 as *mut Search);
             let mut class = [0u16; 128];
             let n = GetClassNameW(hwnd, &mut class);
-            if GetWindow(hwnd, GW_OWNER).ok().is_some_and(|owner| !owner.is_invalid()) || GetWindowTextLengthW(hwnd) == 0 || !String::from_utf16_lossy(&class[..n.max(0) as usize]).starts_with("Chrome_WidgetWin_") { return true.into(); }
+            if GetWindow(hwnd, GW_OWNER)
+                .ok()
+                .is_some_and(|owner| !owner.is_invalid())
+                || GetWindowTextLengthW(hwnd) == 0
+                || !String::from_utf16_lossy(&class[..n.max(0) as usize])
+                    .starts_with("Chrome_WidgetWin_")
+            {
+                return true.into();
+            }
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true.into(); };
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return true.into();
+            };
             let process = Owned(process);
             let mut owned = BOOL(0);
             if IsProcessInJob(process.0, Some(search.job), &mut owned).is_ok() && owned.as_bool() {
                 if search.close {
-                    search.posted = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+                    search.posted =
+                        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
                 } else {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
                     let _ = SetForegroundWindow(hwnd);
                     search.posted = IsWindowVisible(hwnd).as_bool();
                 }
-                if search.posted { return false.into(); }
+                if search.posted {
+                    return false.into();
+                }
             }
             true.into()
         }
-        let mut search = Search { job: self._job.0, posted: false, close };
-        unsafe { let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize)); }
-        if !search.posted { return Err("豆包主窗口尚未就绪，请稍后重试打开".into()); }
+        let mut search = Search {
+            job: self._job.0,
+            posted: false,
+            close,
+        };
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize));
+        }
+        if !search.posted {
+            return Err("豆包主窗口尚未就绪，请稍后重试打开".into());
+        }
         Ok(())
     }
     fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
-        self.call_with_timeout(method, params, session, Duration::from_secs(if method == "Runtime.evaluate" { 20 } else { 8 }))
+        self.call_with_timeout(
+            method,
+            params,
+            session,
+            Duration::from_secs(if method == "Runtime.evaluate" { 20 } else { 8 }),
+        )
     }
-    fn call_with_timeout(&mut self, method: &str, params: Value, session: Option<&str>, timeout: Duration) -> Result<Value> {
+    fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Value> {
         if self.broken {
             return Err("豆包浏览器连接未恢复，请保存输入并关闭该窗口后重新打开".into());
         }
@@ -498,7 +594,10 @@ impl Session {
         }
     }
     pub(super) fn activate(&mut self) -> Result<()> {
-        if self.native_client { return self.native_window(false); }
+        if self.native_client {
+            self.native_window(false)?;
+            return self.wait_for_native_interface();
+        }
         let target = self.target()?;
         self.call("Target.activateTarget", json!({"targetId":target}), None)?;
         Ok(())
@@ -509,22 +608,17 @@ impl Session {
             if matches!(native["status"].as_str(), Some("verified" | "signedOut")) {
                 return Ok(native);
             }
+            // The native bridge can still be restoring the account when the
+            // window first draws. An anonymous HTTP fallback cannot establish
+            // that the native client has actually signed out.
+            if let Ok(web) = self.evaluate_official(super::IDENTITY_JS) {
+                if web["status"] == "verified" {
+                    return Ok(web);
+                }
+            }
+            return Ok(native);
         }
         self.evaluate_official(super::IDENTITY_JS)
-    }
-    pub(super) fn open_projects(&mut self) -> Result<()> {
-        // Installed biz.pak 7784 defines /workspace/:id?, and 7524
-        // uses /workspace for the official “我的项目列表” menu.
-        let expected = "location.origin === 'chrome://doubao-chat' && location.pathname === '/workspace'";
-        if self.evaluate_official(expected)? == true { return Ok(()); }
-        let started = self.evaluate_official(
-            "(()=>{if(location.origin!=='chrome://doubao-chat')return false;setTimeout(()=>location.assign('/workspace'),100);return true;})()"
-        )?;
-        if started == true {
-            std::thread::sleep(Duration::from_millis(350));
-            if self.evaluate_official(expected)? == true { return Ok(()); }
-        }
-        Err("豆包未进入项目列表，请在原账号窗口打开「我的项目列表」".into())
     }
     pub(super) fn evaluate_official(&mut self, expression: &str) -> Result<Value> {
         let target = self.target()?;
@@ -643,21 +737,38 @@ mod tests {
     #[test]
     fn delayed_reply_does_not_permanently_disable_the_pipe() {
         let dir = tempfile::tempdir().unwrap();
-        let mut session = Session::launch(&edge().unwrap(), dir.path(), "about:blank", true).unwrap();
+        let mut session =
+            Session::launch(&edge().unwrap(), dir.path(), "about:blank", true).unwrap();
         session.ready().unwrap();
-        let target = session.call("Target.createTarget", json!({"url":"about:blank"}), None).unwrap();
-        let attached = session.call("Target.attachToTarget", json!({"targetId":target["targetId"],"flatten":true}), None).unwrap();
+        let target = session
+            .call("Target.createTarget", json!({"url":"about:blank"}), None)
+            .unwrap();
+        let attached = session
+            .call(
+                "Target.attachToTarget",
+                json!({"targetId":target["targetId"],"flatten":true}),
+                None,
+            )
+            .unwrap();
         let sid = attached["sessionId"].as_str().unwrap();
-        let result = session.call_with_timeout("Runtime.evaluate", json!({
-            "expression":"new Promise(resolve=>setTimeout(()=>resolve('public fixture'),200))",
-            "awaitPromise":true,"returnByValue":true
-        }), Some(sid), Duration::from_millis(10));
+        let result = session.call_with_timeout(
+            "Runtime.evaluate",
+            json!({
+                "expression":"new Promise(resolve=>setTimeout(()=>resolve('public fixture'),200))",
+                "awaitPromise":true,"returnByValue":true
+            }),
+            Some(sid),
+            Duration::from_millis(10),
+        );
         assert!(result.is_err());
         assert!(!session.broken);
         std::thread::sleep(Duration::from_millis(300));
-        assert!(session.call("Browser.getVersion", json!({}), None).unwrap()["product"].is_string());
+        assert!(
+            session.call("Browser.getVersion", json!({}), None).unwrap()["product"].is_string()
+        );
         let other_dir = tempfile::tempdir().unwrap();
-        let mut other = Session::launch(&edge().unwrap(), other_dir.path(), "about:blank", true).unwrap();
+        let mut other =
+            Session::launch(&edge().unwrap(), other_dir.path(), "about:blank", true).unwrap();
         other.ready().unwrap();
         session.close_for_update().unwrap();
         assert!(session.exited());
@@ -674,6 +785,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         private_directory(dir.path()).unwrap();
         let mut session = Session::launch(&executable, dir.path(), "about:blank", false).unwrap();
+        session.set_native(true);
         let result = (|| -> Result<()> {
             session.ready()?;
             if crate::doubao_native::discover()?.canonicalize().ok()
@@ -704,7 +816,6 @@ mod tests {
             if !dir.path().join("Local State").exists() {
                 return Err("temporary native profile was not established".into());
             }
-            session.set_native(true);
             let target = session.target()?;
             let attached = session.call(
                 "Target.attachToTarget",
@@ -726,24 +837,34 @@ mod tests {
                 return Err("native evaluation origin mismatch".into());
             }
             let native_login = session.evaluate_official(super::super::NATIVE_IDENTITY_JS)?;
-            println!("Native login bridge on a fresh temporary profile: {}", native_login["status"].as_str().unwrap_or("unavailable"));
+            println!(
+                "Native login bridge on a fresh temporary profile: {}",
+                native_login["status"].as_str().unwrap_or("unavailable")
+            );
             if native_login.get("identity").is_some() {
                 return Err("fresh temporary profile unexpectedly returned an identity".into());
             }
             session.native_window(false)?;
-            session.open_projects()?;
-            if session.evaluate_official("localStorage.setItem('fusion-public-reopen-fixture','public-fixture'); true")? != true {
+            if session.evaluate_official(
+                "localStorage.setItem('fusion-public-reopen-fixture','public-fixture'); true",
+            )? != true
+            {
                 return Err("temporary native profile fixture could not be written".into());
             }
             // Chromium commits DOM storage asynchronously. Allow its ordinary
             // commit before the same shutdown path used during updates.
             std::thread::sleep(Duration::from_secs(6));
             session.close_for_update()?;
-            assert!(session.exited(), "update close must drain the whole owned job");
+            assert!(
+                session.exited(),
+                "update close must drain the whole owned job"
+            );
             let mut reopened = Session::launch(&executable, dir.path(), "about:blank", false)?;
             reopened.set_native(true);
             reopened.ready()?;
-            let retained = reopened.evaluate_official("localStorage.getItem('fusion-public-reopen-fixture') === 'public-fixture'")? == true;
+            let retained = reopened.evaluate_official(
+                "localStorage.getItem('fusion-public-reopen-fixture') === 'public-fixture'",
+            )? == true;
             reopened.close_for_update()?;
             if !retained {
                 return Err("temporary native profile data was lost on reopen".into());
@@ -797,10 +918,16 @@ mod tests {
                         .starts_with("GET /passport/account/info/v2/?account_sdk_source=web&aid=497858&device_platform=web&sdk_version=2.2.11-doubao.0 ");
                     let body = if profile {
                         match server_state.load(Ordering::SeqCst) {
-                            0 => r#"{"code":0,"data":{"device_id":"fake-device","data":{"user_id_str":"1234567890123456789","sec_user_id":"public-fixture-identity","name":"Fixture","cookie":"never-export"}}}"#,
-                            1 => r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"0","sec_user_id":"","name":"Anonymous device"}}"#,
+                            0 => {
+                                r#"{"code":0,"data":{"device_id":"fake-device","data":{"user_id_str":"1234567890123456789","sec_user_id":"public-fixture-identity","name":"Fixture","cookie":"never-export"}}}"#
+                            }
+                            1 => {
+                                r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"0","sec_user_id":"","name":"Anonymous device"}}"#
+                            }
                             2 => r#"{"code":100,"device_id":"fake-device"}"#,
-                            _ => r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"1234567","sec_user_id":""}}"#,
+                            _ => {
+                                r#"{"code":0,"data":{"device_id":"fake-device","user_id_str":"1234567","sec_user_id":""}}"#
+                            }
                         }
                     } else {
                         "<!doctype html><title>Public fixture</title>"
@@ -832,7 +959,8 @@ mod tests {
             let request = json!({"expression":script,"awaitPromise":true,"returnByValue":true,"timeout":18000});
             let value = browser.call("Runtime.evaluate", request.clone(), Some(session))?;
             let value = &value["result"]["value"];
-            if value["status"] != "verified" || value["name"] != "Fixture"
+            if value["status"] != "verified"
+                || value["name"] != "Fixture"
                 || value["identity"].as_str().map(str::len) != Some(64)
                 || value.to_string().contains("public-fixture-identity")
                 || value.to_string().contains("1234567890123456789")
@@ -850,9 +978,14 @@ mod tests {
             }
             // Read the desktop callback through the same projection. The
             // fixture's numeric ID must match the previously saved web hash.
-            let native_script = super::super::NATIVE_IDENTITY_JS.replace("chrome://doubao-chat", &origin);
+            let native_script =
+                super::super::NATIVE_IDENTITY_JS.replace("chrome://doubao-chat", &origin);
             let expression = format!("(async()=>{{window.neotix={{account:{{getLoginUser:async()=>({{isOK:true,data:{{isLogin:true,userId:'1234567890123456789',userName:'Fixture'}}}})}}}};return await {native_script};}})()");
-            let native = browser.call("Runtime.evaluate", json!({"expression":expression,"awaitPromise":true,"returnByValue":true}), Some(session))?;
+            let native = browser.call(
+                "Runtime.evaluate",
+                json!({"expression":expression,"awaitPromise":true,"returnByValue":true}),
+                Some(session),
+            )?;
             if native["result"]["value"] != *value {
                 return Err("客户端登录身份与原有账号哈希不一致".into());
             }

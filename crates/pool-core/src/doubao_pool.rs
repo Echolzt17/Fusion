@@ -36,6 +36,16 @@ pub struct Directory {
     pub version: u32,
     pub accounts: BTreeMap<String, Account>,
     pub preferred: Option<String>,
+    #[serde(default)]
+    pub routing: Routing,
+}
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Routing {
+    #[default]
+    Preferred,
+    Quota,
+    Latency,
 }
 impl Default for Directory {
     fn default() -> Self {
@@ -43,11 +53,12 @@ impl Default for Directory {
             version: 1,
             accounts: BTreeMap::new(),
             preferred: None,
+            routing: Routing::Preferred,
         }
     }
 }
 impl Directory {
-    /// Choose only at pool startup. This does not change a window's account
+    /// Choose for a window switch. This does not change a window's account
     /// or authorize a new request in an existing conversation.
     pub fn startup_account(&self, at: i64) -> Option<&Account> {
         let mut accounts: Vec<_> = self.accounts.values().filter(|a| !a.paused).collect();
@@ -61,9 +72,53 @@ impl Directory {
             )
         });
         let first = *accounts.first()?;
+        if matches!(self.routing, Routing::Latency) {
+            if let Some(fastest) = accounts
+                .iter()
+                .copied()
+                .filter_map(|a| {
+                    let quota = Self::fresh_quota(a, at)?;
+                    let usable = !quota.windows.is_empty()
+                        && quota
+                            .windows
+                            .iter()
+                            .filter(|w| w.section == "personal")
+                            .all(|w| !w.exhausted && w.reset_at.is_none_or(|reset| reset > at));
+                    usable.then_some((a, quota.response_ms?))
+                })
+                .min_by_key(|(_, ms)| *ms)
+            {
+                return Some(fastest.0);
+            }
+        }
         let Some(windows) = Self::fresh_personal_windows(first, at) else {
             return Some(first);
         };
+        if matches!(self.routing, Routing::Quota) {
+            let score = |other: &[&quota::Window]| {
+                if !Self::same_windows(&windows, other) {
+                    return None;
+                }
+                other.iter().try_fold(100.0_f64, |remaining, window| {
+                    let value = if window.unlimited {
+                        100.0
+                    } else if window.exhausted {
+                        0.0
+                    } else {
+                        100.0 - window.used_percent?
+                    };
+                    Some(remaining.min(value))
+                })
+            };
+            if let Some((account, _)) = accounts
+                .iter()
+                .copied()
+                .filter_map(|a| Some((a, score(&Self::fresh_personal_windows(a, at)?)?)))
+                .min_by(|(_, a), (_, b)| b.total_cmp(a))
+            {
+                return Some(account);
+            }
+        }
         if !windows.iter().all(|w| w.exhausted && !w.unlimited) {
             return Some(first);
         }
@@ -72,14 +127,7 @@ impl Directory {
             .skip(1)
             .find(|candidate| {
                 Self::fresh_personal_windows(candidate, at).is_some_and(|other| {
-                    windows.len() == other.len()
-                        && windows.iter().all(|w| {
-                            other
-                                .iter()
-                                .filter(|o| o.group == w.group && o.window_type == w.window_type)
-                                .count()
-                                == 1
-                        })
+                    Self::same_windows(&windows, &other)
                         && other.iter().all(|w| {
                             !w.exhausted
                                 && (w.unlimited || w.used_percent.is_some_and(|p| p < 100.0))
@@ -88,20 +136,35 @@ impl Directory {
             })
             .or(Some(first))
     }
-    fn fresh_personal_windows(account: &Account, at: i64) -> Option<&[quota::Window]> {
+    fn same_windows(first: &[&quota::Window], other: &[&quota::Window]) -> bool {
+        first.len() == other.len()
+            && first.iter().all(|w| {
+                other
+                    .iter()
+                    .any(|o| o.group == w.group && o.window_type == w.window_type)
+            })
+    }
+    fn fresh_quota(account: &Account, at: i64) -> Option<&quota::Snapshot> {
         if account.identity.is_none()
             || account.binding_error.is_some()
             || account.quota_error.is_some()
         {
             return None;
         }
-        let quota = account.quota.as_ref()?;
-        let windows = &quota.windows;
-        if !(0..600).contains(&at.saturating_sub(quota.updated_at))
-            || windows.is_empty()
+        account
+            .quota
+            .as_ref()
+            .filter(|q| (0..600).contains(&at.saturating_sub(q.updated_at)))
+    }
+    fn fresh_personal_windows(account: &Account, at: i64) -> Option<Vec<&quota::Window>> {
+        let windows: Vec<_> = Self::fresh_quota(account, at)?
+            .windows
+            .iter()
+            .filter(|w| w.section == "personal")
+            .collect();
+        if windows.is_empty()
             || windows.iter().any(|w| {
-                w.section != "personal"
-                    || w.group.is_empty()
+                w.group.is_empty()
                     || !w.reset_at.is_some_and(|reset| reset > at)
                     || windows
                         .iter()
@@ -219,6 +282,12 @@ impl Pool {
             Ok(())
         })
     }
+    pub fn set_routing(&self, routing: Routing) -> Result<()> {
+        self.change(|d| {
+            d.routing = routing;
+            Ok(())
+        })
+    }
     pub fn verify(&self, id: &str, identity: &str, nickname: &str) -> Result<()> {
         if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("豆包账号验证结果无效".into());
@@ -295,6 +364,56 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn routing_policy_persists_and_compares_fresh_measurements_without_changing_preference() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("test.sqlite")).unwrap());
+        let pool = Pool::new_native(store.clone());
+        let first = pool.add("A").unwrap();
+        let backup = pool.add("B").unwrap();
+        let unrelated = pool.add("C").unwrap();
+        for (account, identity) in [(&first, "a"), (&backup, "b"), (&unrelated, "c")] {
+            pool.verify(&account.id, &identity.repeat(64), &account.name)
+                .unwrap();
+        }
+        let sample = |used, group, ms| {
+            quota::project(&serde_json::json!({
+                "recognized":true,"responseMs":ms,"windows":[
+                    {"section":"personal","group":group,"windowType":1,"usedPercent":used,"resetAt":now()+7200},
+                    {"section":"enterprise","group":"团队","windowType":4,"usedPercent":1}
+                ]
+            }))
+        };
+        pool.quota_result(&first.id, sample(70, "高级", 25))
+            .unwrap();
+        pool.quota_result(&backup.id, sample(20, "高级", 110))
+            .unwrap();
+        pool.quota_result(&unrelated.id, sample(2, "其他", 500))
+            .unwrap();
+        let choice = || {
+            Pool::new_native(store.clone())
+                .directory()
+                .unwrap()
+                .startup_account(now())
+                .unwrap()
+                .id
+                .clone()
+        };
+        assert_eq!(choice(), first.id);
+        pool.set_routing(Routing::Quota).unwrap();
+        assert_eq!(choice(), backup.id);
+        pool.set_routing(Routing::Latency).unwrap();
+        assert_eq!(choice(), first.id);
+        pool.quota_result(&first.id, sample(100, "高级", 25))
+            .unwrap();
+        assert_eq!(choice(), backup.id);
+        pool.binding_failed(&backup.id, "unavailable", false)
+            .unwrap();
+        assert_eq!(choice(), unrelated.id);
+        let directory = pool.directory().unwrap();
+        assert_eq!(directory.startup_account(now() + 601).unwrap().id, first.id);
+        assert_eq!(directory.preferred.as_deref(), Some(first.id.as_str()));
+    }
     #[test]
     fn startup_prefers_the_existing_account_unless_fresh_matching_quota_proves_an_alternative() {
         let temp = tempfile::tempdir().unwrap();

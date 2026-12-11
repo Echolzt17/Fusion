@@ -2,31 +2,29 @@ use crate::{
     doubao_browser::{Browser, IdentityCheck},
     App, Result,
 };
-use pool_core::{doubao_pool::Pool, storage::Store};
+use pool_core::{
+    doubao_pool::{Pool, Routing},
+    storage::Store,
+};
 use serde::Deserialize;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-#[path = "doubao_projects.rs"]
-mod projects;
-
 pub struct Doubao {
     native_pool: Pool,
     native_browser: Browser,
     native_active: Mutex<Option<String>>,
     pending_start: Mutex<Option<String>>,
-    projects: projects::Projects,
     operation: Mutex<()>,
 }
 impl Doubao {
     pub fn new(store: Arc<Store>, root: PathBuf) -> Self {
         Self {
-            native_pool: Pool::new_native(store.clone()),
+            native_pool: Pool::new_native(store),
             native_browser: Browser::new_native(root.with_file_name("doubao-native-profiles")),
             native_active: Mutex::new(None),
             pending_start: Mutex::new(None),
-            projects: projects::Projects::new(store),
             operation: Mutex::new(()),
         }
     }
@@ -72,12 +70,7 @@ pub async fn doubao_pool_status(
         let mut active=selected.lock().map_err(|_|"豆包状态锁异常")?;
         if active.as_ref().is_some_and(|id|!opened.contains(id)){*active=None;}
         let accounts=directory.accounts.values().map(|a|serde_json::json!({"id":a.id,"name":a.name,"paused":a.paused,"verifiedAt":a.verified_at,"opened":opened.contains(&a.id),"quota":a.quota,"quotaError":a.quota_error,"bindingError":a.binding_error,"loginRequired":a.login_required})).collect::<Vec<_>>();
-        let mut status = serde_json::json!({"accounts":accounts,"preferred":directory.preferred,"active":*active,"pendingStart":pending.filter(|id| opened.contains(id)),"openedCount":opened.len(),"running":active.is_some(),"capabilities":{"quota":directory.accounts.values().any(|a|a.quota.is_some()),"quotaQueryImplemented":true,"usage":false,"nativeDesktop":client==Client::Native&&!opened.is_empty(),"nativeAccountVerified":client==Client::Native&&active.is_some(),"automaticRollover":false}});
-        match p.projects.read() {
-            Ok(projects) => status["projects"] = serde_json::json!(projects),
-            Err(error) => status["projectsError"] = error.into(),
-        }
-        Ok(status)
+        Ok(serde_json::json!({"accounts":accounts,"preferred":directory.preferred,"routing":directory.routing,"active":*active,"pendingStart":pending.filter(|id| opened.contains(id)),"openedCount":opened.len(),"running":active.is_some(),"capabilities":{"quota":directory.accounts.values().any(|a|a.quota.is_some()),"quotaQueryImplemented":true,"usage":false,"nativeDesktop":client==Client::Native&&!opened.is_empty(),"nativeAccountVerified":client==Client::Native&&active.is_some(),"automaticRollover":false}}))
     }).await
 }
 #[derive(Deserialize)]
@@ -93,20 +86,16 @@ pub enum Action {
     Resume,
     Remove,
     Stop,
-    AddProject,
-    RemoveProject,
-    OpenProjectFolder,
-    OpenProjectOwner,
-    OpenOfficialProjects,
+    SetRouting,
+    Route,
 }
 #[tauri::command]
 pub async fn doubao_pool_action(
-    app: tauri::AppHandle,
     a: tauri::State<'_, App>,
     action: Action,
     id: Option<String>,
     name: Option<String>,
-    path: Option<String>,
+    routing: Option<Routing>,
     client: Option<Client>,
 ) -> Result<()> {
     let _work = a.updates.enter_work()?;
@@ -122,47 +111,19 @@ pub async fn doubao_pool_action(
             .try_lock()
             .map_err(|_| "豆包操作正在进行，请等待完成")?;
         match action {
-            Action::AddProject => {
-                let account = pool.account(id.as_deref().ok_or("请选择项目所属账号")?)?;
-                if account.paused || account.identity.is_none() || account.binding_error.is_some() {
-                    return Err("请先登录并绑定项目所属账号".into());
-                }
-                p.projects.add(
-                    &account.id,
-                    name.as_deref().unwrap_or_default(),
-                    path.as_deref().unwrap_or_default(),
-                )
+            Action::SetRouting => {
+                pool.set_routing(routing.ok_or("请选择豆包路由策略")?)?;
+                *p.pending_start.lock().map_err(|_| "豆包状态锁异常")? = None;
+                Ok(())
             }
-            Action::RemoveProject => p.projects.remove(id.as_deref().ok_or("请选择本机项目")?),
-            Action::OpenProjectFolder => {
-                use tauri_plugin_opener::OpenerExt;
-                let project = p.projects.get(id.as_deref().ok_or("请选择本机项目")?)?;
-                let folder = projects::existing_directory(&project.directory)?;
-                app.opener()
-                    .open_path(folder, None::<&str>)
-                    .map_err(|_| "无法打开本机项目目录".into())
-            }
-            Action::OpenProjectOwner | Action::OpenOfficialProjects => {
-                let id = id.ok_or("请选择项目所属账号")?;
-                let account_id = if matches!(action, Action::OpenProjectOwner) {
-                    p.projects.get(&id)?.account_id
-                } else {
-                    id
-                };
-                let account = pool.account(&account_id)?;
-                if account.paused {
-                    return Err("请先恢复项目所属账号".into());
-                }
-                browser.open(&account.id)?;
-                verify_and_complete(&p, client, &account.id)?;
-                browser.open_projects(&account.id)
-            }
-            Action::Start => {
+            Action::Start | Action::Route => {
                 let directory = pool.directory()?;
                 let already = selected.lock().map_err(|_| "豆包状态锁异常")?.clone();
                 let opened = browser.opened()?;
-                if let Some(active) = already.filter(|id| opened.contains(id)) {
-                    return browser.open(&active);
+                if matches!(action, Action::Start) {
+                    if let Some(active) = already.as_ref().filter(|id| opened.contains(id)) {
+                        return browser.open(active);
+                    }
                 }
                 let waiting = p
                     .pending_start
@@ -176,6 +137,9 @@ pub async fn doubao_pool_action(
                     .filter(|a| !a.paused)
                     .or_else(|| directory.startup_account(pool_core::now()))
                     .ok_or("请先添加或恢复一个豆包账号")?;
+                if already.as_deref() == Some(account.id.as_str()) && opened.contains(&account.id) {
+                    return browser.open(&account.id);
+                }
                 // Remember the startup intent before opening. If the new
                 // window takes longer than the handshake, it is still owned
                 // and the background check can finish the same startup.
@@ -225,7 +189,9 @@ pub async fn doubao_pool_action(
                         pool.pause(&id, matches!(action, Action::Pause))
                     }
                     Action::Remove => {
-                        browser.remove_profile(&id)?;
+                        if browser.opened()?.contains(&id) {
+                            return Err("请先退出此账号的豆包客户端".into());
+                        }
                         pool.remove(&id)
                     }
                     _ => unreachable!(),
@@ -255,6 +221,7 @@ fn verify_binding(p: &Doubao, client: Client, id: &str) -> Result<(String, Strin
     let (pool, browser, selected) = p.parts(client)?;
     let check = browser.verify(id);
     let needs_login = matches!(check, Ok(IdentityCheck::SignedOut));
+    let identity_reported = matches!(check, Ok(IdentityCheck::Verified { .. }));
     let result = check.and_then(|check| match check {
         IdentityCheck::Verified { hash, name } => {
             pool.verify(id, &hash, &name)?;
@@ -265,9 +232,11 @@ fn verify_binding(p: &Doubao, client: Client, id: &str) -> Result<(String, Strin
     });
     if let Err(error) = &result {
         pool.binding_failed(id, error, needs_login)?;
-        let mut active = selected.lock().map_err(|_| "豆包状态锁异常")?;
-        if active.as_deref() == Some(id) {
-            *active = None;
+        if needs_login || identity_reported {
+            let mut active = selected.lock().map_err(|_| "豆包状态锁异常")?;
+            if active.as_deref() == Some(id) {
+                *active = None;
+            }
         }
     }
     result

@@ -120,17 +120,6 @@ impl Browser {
         })
     }
     #[cfg(windows)]
-    pub fn open_projects(&self, id: &str) -> Result<()> {
-        let session = self.sessions.try_lock().map_err(|_| "豆包窗口正在处理，请稍后重试")?
-            .get(id).cloned().ok_or("请先打开项目所属账号")?;
-        let result = session.try_lock().map_err(|_| "豆包账号正在检查，请稍后重试")?.open_projects();
-        result
-    }
-    #[cfg(not(windows))]
-    pub fn open_projects(&self, _: &str) -> Result<()> {
-        Err("豆包官方项目入口仅支持 Windows".into())
-    }
-    #[cfg(windows)]
     pub fn quota(
         &self,
         id: &str,
@@ -186,37 +175,24 @@ impl Browser {
     }
     #[cfg(windows)]
     pub fn close_all_for_update(&self) -> Result<()> {
-        let sessions = self.sessions.try_lock().map_err(|_| "豆包窗口正在处理，请稍后重试")?
-            .values().cloned().collect::<Vec<_>>();
+        let sessions = self
+            .sessions
+            .try_lock()
+            .map_err(|_| "豆包窗口正在处理，请稍后重试")?
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for session in sessions {
-            session.try_lock().map_err(|_| "豆包正在检查，请稍后重试关闭")?.close_for_update()?;
+            session
+                .try_lock()
+                .map_err(|_| "豆包正在检查，请稍后重试关闭")?
+                .close_for_update()?;
         }
         self.ensure_closed()
     }
     #[cfg(not(windows))]
-    pub fn close_all_for_update(&self) -> Result<()> { self.ensure_closed() }
-    pub fn remove_profile(&self, id: &str) -> Result<()> {
-        if self.opened()?.iter().any(|a| a == id) {
-            return Err("请先关闭此账号的全部豆包窗口，再移除账号".into());
-        }
-        let path = self.profile(id)?;
-        if !path.exists() {
-            return Ok(());
-        }
-        // Never follow a replacement junction outside the dedicated profile root.
-        let root = self
-            .root
-            .canonicalize()
-            .map_err(|_| "无法核验豆包数据目录")?;
-        let target = path.canonicalize().map_err(|_| "无法核验豆包账号目录")?;
-        if target.parent() != Some(root.as_path())
-            || target.file_name() != Some(std::ffi::OsStr::new(id))
-        {
-            return Err("豆包账号目录位置变化，未删除任何文件".into());
-        }
-        reject_links(&path)?;
-        std::fs::remove_dir_all(&path)
-            .map_err(|_| "豆包登录目录仍被占用或无法移除，账号记录已保留，请关闭窗口后重试".into())
+    pub fn close_all_for_update(&self) -> Result<()> {
+        self.ensure_closed()
     }
     #[cfg(not(windows))]
     pub fn open(&self, _: &str) -> Result<()> {
@@ -237,25 +213,6 @@ impl Browser {
     pub fn opened(&self) -> Result<Vec<String>> {
         Ok(vec![])
     }
-}
-fn reject_links(path: &Path) -> Result<()> {
-    let m = std::fs::symlink_metadata(path).map_err(|_| "无法核验豆包目录")?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return Err("豆包目录包含重解析链接，未删除文件".into());
-        }
-    }
-    if m.is_symlink() {
-        return Err("豆包目录包含链接，未删除文件".into());
-    }
-    if m.is_dir() {
-        for entry in std::fs::read_dir(path).map_err(|_| "无法读取豆包目录")? {
-            reject_links(&entry.map_err(|_| "无法核验豆包目录")?.path())?;
-        }
-    }
-    Ok(())
 }
 fn reject_links_shallow(path: &Path) -> Result<()> {
     let m = std::fs::symlink_metadata(path).map_err(|_| "无法核验豆包目录")?;
@@ -332,7 +289,9 @@ const IDENTITY_JS: &str = r#"(async()=>{
 const QUOTA_JS: &str = r#"(async()=>{
  if(location.origin!=='https://www.doubao.com')return null;
  try{
+  const started=performance.now();
   const r=await fetch('/alice/commerce/sale/subscription/quota/summary/',{method:'POST',credentials:'same-origin',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({product_line:'membership'}),signal:AbortSignal.timeout(5000)});
+  const responseMs=Math.round(performance.now()-started);
   if(!r.ok||!r.body)return null;
   const reader=r.body.getReader(),decoder=new TextDecoder();let text='',size=0;
   for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1048576){void reader.cancel();return null;}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();
@@ -349,7 +308,7 @@ const QUOTA_JS: &str = r#"(async()=>{
     }
    }
   }
-  return {recognized,remaining:display(d.quota_remaining_amount),windows};
+  return {recognized,remaining:display(d.quota_remaining_amount),windows,responseMs};
  }catch{return null;}
 })()"#;
 
@@ -389,7 +348,9 @@ pub fn inspect_protocol() -> Result<()> {
         // that document, so reinstall the idempotent hook after navigation.
         // Never navigate or resend a user message to recover observation.
         let _ = session.evaluate_official(SCHEMA_OBSERVER_JS);
-        let login = session.identity().ok()
+        let login = session
+            .identity()
+            .ok()
             .and_then(|v| v["status"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "unavailable".into());
         if login != last_login {
@@ -454,19 +415,15 @@ const SCHEMA_OBSERVER_JS: &str = r#"(()=>{
 mod tests {
     use super::*;
     #[test]
-    fn profile_removal_is_confined_to_own_uuid_directory() {
+    fn profile_directory_is_stable_and_confined_to_its_account_id() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("profiles");
-        let b = Browser::new(root.clone());
-        assert!(b.profile("../outside").is_err());
+        let first = Browser::new_native(root.clone());
+        assert!(first.profile("../outside").is_err());
         let id = uuid::Uuid::new_v4().to_string();
-        let p = b.profile(&id).unwrap();
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::write(p.join("fake-session"), "public-fixture").unwrap();
-        let untouched = dir.path().join("untouched");
-        std::fs::write(&untouched, "keep").unwrap();
-        b.remove_profile(&id).unwrap();
-        assert!(untouched.exists());
-        assert!(!p.exists());
+        let path = first.profile(&id).unwrap();
+        let reopened = Browser::new_native(root.clone());
+        assert_eq!(path, root.join(&id));
+        assert_eq!(reopened.profile(&id).unwrap(), path);
     }
 }

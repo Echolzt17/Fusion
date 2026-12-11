@@ -1,4 +1,4 @@
-//! Only the explicitly inspected, publisher-signed 2.38.20 package is supported.
+//! Only explicitly inspected, publisher-signed engine pairs are supported.
 //! Unknown upgrades fail closed until the isolated profile/pipe probe is repeated.
 use pool_core::Result;
 use sha2::{Digest, Sha256};
@@ -67,10 +67,21 @@ pub fn discover() -> Result<PathBuf> {
             .to_path_buf();
         let exe = root.join("app/Doubao.exe");
         let dll = root.join("app/Doubao.dll");
-        if !exe.is_absolute()
-            || digest(&exe)? != "b79f4e605f3dabf817a388c39644adda387fb8757f77355e90380d32aab41a78"
-            || digest(&dll)? != "5d3dee583c16e446e0a0c0bfd668f14053664d3dcc35b2d377b2380dbfbb06aa"
-        {
+        if !exe.is_absolute() {
+            return Err("豆包安装位置无效".into());
+        }
+        let engine = digest(&exe)?;
+        let library = digest(&dll)?;
+        if !matches!(
+            (engine.as_str(), library.as_str()),
+            (
+                "b79f4e605f3dabf817a388c39644adda387fb8757f77355e90380d32aab41a78",
+                "5d3dee583c16e446e0a0c0bfd668f14053664d3dcc35b2d377b2380dbfbb06aa"
+            ) | (
+                "4187fd8d144b0a671720ad594c62eac6efb4241e80fee07cf14e6236b18b0dcb",
+                "9375c07bcd4e1d0aaceae3f3ba28e873e6272b1518eb2013d6309d95a6f6fbb9"
+            )
+        ) {
             return Err("此豆包版本尚未验证独立目录与管道能力，未启动或修改原客户端".into());
         }
         return Ok(exe);

@@ -6,22 +6,20 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.23 · Windows 10 / 11 x64**
+**当前版本：1.0.24 · Windows 10 / 11 x64**
 
-豆包增加一键选号、登录核验和项目入口。Fusion 更新会处理受管豆包窗口。
-
-[下载 v1.0.23 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.23/Fusion_1.0.23_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.23) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.24 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.24/Fusion_1.0.24_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.24) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.23 的改进
+## v1.0.24 的改进
 
-- 豆包点击「启动账号池」后自动选号。账号登录确认后继续启动，已运行的独立窗口可重新拉起。近期额度明确耗尽且有同类可用备用时，启动可选择备用账号。
-- 改善登录核验提示。核验暂不可用时显示检查状态，官方客户端确认未登录时才提示登录。
-- 添加豆包官方项目入口和 Fusion 本机项目记录。项目以原账号打开，本机记录保存目录和账号归属。
-- 应用内更新前会关闭受管豆包窗口。请先完成生成并保存输入。等待 30 秒后，Fusion 会结束受管会话残留的后台进程，核验退出后继续安装。
+- 支持已核验的豆包 Windows 客户端 2.39.20，修复旧版 Fusion 拒绝启动该版本的问题。启动时核验官方界面与窗口状态。
+- 重开继续使用原账号的本机目录。登录状态暂时无法核验时会后台重试。
+- 启动和手动应用策略时，可按首选账号、同类个人剩余额度或额度接口响应耗时选择账号窗口。进行中的聊天留在原窗口。
+- 豆包项目留在官方客户端，Fusion 移除豆包项目入口。移除 Fusion 账号卡时保留原本机数据目录。
 
-豆包登录保留和官方额度通信仍待实机验收。自动额度选号发生在启动时。
+真实账号登录保留、双账号官方额度与原有项目读回仍待实机验收。
 
 ## Fusion 能做什么？
 

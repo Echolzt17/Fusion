@@ -23,6 +23,8 @@ pub struct Window {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub updated_at: i64,
+    #[serde(default)]
+    pub response_ms: Option<u64>,
     pub remaining: Option<String>,
     pub windows: Vec<Window>,
 }
@@ -91,6 +93,7 @@ pub fn project(v: &Value) -> Result<Snapshot> {
     }
     Ok(Snapshot {
         updated_at: now(),
+        response_ms: v["responseMs"].as_u64().filter(|ms| *ms <= 5000),
         remaining,
         windows,
     })
@@ -122,9 +125,18 @@ mod tests {
     }
     #[test]
     fn reset_dates_preserve_official_milliseconds_and_reject_unknown_units() {
-        assert_eq!(reset_time(&json!(1_900_000_000_123i64)), Some(1_900_000_000));
+        assert_eq!(
+            reset_time(&json!(1_900_000_000_123i64)),
+            Some(1_900_000_000)
+        );
         assert_eq!(reset_time(&json!(1_900_000_000)), Some(1_900_000_000));
-        for value in [json!(0),json!(3600),json!(-1),json!(1900000000000000i64),json!(null)] {
+        for value in [
+            json!(0),
+            json!(3600),
+            json!(-1),
+            json!(1900000000000000i64),
+            json!(null),
+        ] {
             assert_eq!(reset_time(&value), None);
         }
     }
