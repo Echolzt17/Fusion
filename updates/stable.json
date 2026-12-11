@@ -1,11 +1,11 @@
 {
-  "version": "1.0.24",
-  "notes": "# Fusion 1.0.24\n\n## 本次重点\n\n- 支持已核验的豆包 Windows 客户端 2.39.20，修复旧版 Fusion 拒绝启动该版本的问题。启动时核验官方界面与窗口状态。\n- 重开继续使用原账号的本机目录。登录状态暂时无法核验时会后台重试。\n- 启动和手动应用策略时，可按首选账号、同类个人剩余额度或额度接口响应耗时选择账号窗口。进行中的聊天留在原窗口。\n- 豆包项目留在官方客户端，Fusion 移除豆包项目入口。移除 Fusion 账号卡时保留原本机数据目录。\n\n## 验收状态\n\n- 已在独立临时目录确认本机豆包 2.39.20 可启动并显示主界面，关窗重开可读取同一目录中的测试数据。\n- 真实登录保留、官方额度与双账号排序、原有项目可见性以及 Windows 应用内升级仍待验收。\n",
-  "pub_date": "2026-12-11T03:30:07.818Z",
+  "version": "1.0.25",
+  "notes": "# Fusion 1.0.25\n\n## 本次重点\n\n- 「地区与节点」默认收起，标题显示可选节点数。展开后可搜索、测速，再按地区查看和选择节点。\n- 当前连接和代理切换按钮继续常驻，账号池、专用内核和运行状态集中在一行。\n- 当前订阅继续常驻。其他订阅通过「查看全部订阅」展开，更新频率和时间位于「管理」。\n\n## 验收状态\n\n- 桌面应用内升级与真实订阅测速仍待实机验收。\n",
+  "pub_date": "2026-12-11T07:35:32.272Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.24/Fusion_1.0.24_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVdGb3IwZUNqc3ZJWkwxcWU4VFRBZnR1RnlxdmZyd0hQTWlOVFR4Y2JQaE9zZ09Pd0tLWmhBMEZjaDYxd3M4RHNJNzRBZitlVEFFQzZLZEQwdFBEMmcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTU5Nzk3CWZpbGU6RnVzaW9uXzEuMC4yNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI0Cmw3YytjYVVZaEJTQXhPZkNKRTlraHYzWlVSNDhSK3RxTTdkaS9waStrT3c4V2FXWCtyNk0yRzlBZjU2MTlCNUhaRExUWjBIRWZyY1Vva3g5THZmcEJnPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.25/Fusion_1.0.25_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVFtNVY2cks0c1ZqcDNzTGkzVjd3SGFSNXM0azBJT2x3YXY4UFBlLzRSU2g4bG9EVTB0K01yMVJabTkyZldFSERLdzFURVpmWTlNRnhtc2tFM1RLWXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTc0NDQ5CWZpbGU6RnVzaW9uXzEuMC4yNV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI1ClVYc0tJY3Y3RDhSMWlpZFpZZUszQ2ZLNFBQRGkyci94VmFiZGtMd3NjM1kraDdHOUMzV3FOL1R2b2NsTFZWTTJIL3B5KzJrVTJwNWxJRWNYdllTN0NRPT0K"
     }
   }
 }
