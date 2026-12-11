@@ -6,20 +6,16 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.24 · Windows 10 / 11 x64**
+**当前版本：1.0.25 · Windows 10 / 11 x64**
 
-[下载 v1.0.24 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.24/Fusion_1.0.24_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.24) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.25 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.25/Fusion_1.0.25_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.25) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.24 的改进
+## v1.0.25 的改进
 
-- 支持已核验的豆包 Windows 客户端 2.39.20，修复旧版 Fusion 拒绝启动该版本的问题。启动时核验官方界面与窗口状态。
-- 重开继续使用原账号的本机目录。登录状态暂时无法核验时会后台重试。
-- 启动和手动应用策略时，可按首选账号、同类个人剩余额度或额度接口响应耗时选择账号窗口。进行中的聊天留在原窗口。
-- 豆包项目留在官方客户端，Fusion 移除豆包项目入口。移除 Fusion 账号卡时保留原本机数据目录。
-
-真实账号登录保留、双账号官方额度与原有项目读回仍待实机验收。
+- 「连接与设置」的「地区与节点」默认收起，可直接查看可选节点数。展开后可搜索、测速，再按地区选择节点。
+- 当前连接与选用的订阅继续常驻。其他订阅按需展开，更新时间与更新频率移入订阅「管理」。
 
 ## Fusion 能做什么？
 

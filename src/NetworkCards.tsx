@@ -138,6 +138,10 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
   const busy = !!operation;
   const blocked = busy || !!readError || !status || !draft;
   const current = status?.nodes.find(node => node.id === status.currentNodeId);
+  const subscriptions = status?.subscriptions ?? [];
+  const visibleSubscription = subscriptions.find(subscription => subscription.id === status?.selectedSubscriptionId)
+    ?? (subscriptions.length === 1 ? subscriptions[0] : undefined);
+  const otherSubscriptions = subscriptions.filter(subscription => subscription.id !== visibleSubscription?.id);
   const effectiveRegion = useCallback((node: NodeView) => normalRegion(draft?.regionOverrides[node.id] || node.region), [draft]);
   const orderedNodes = useMemo(() => {
     if (!status || !draft) return [];
@@ -193,6 +197,37 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
     finally { if (fileInput.current) fileInput.current.value = ''; }
   };
 
+  const renderSubscription = (subscription: SubscriptionView) => {
+    const selected = subscription.id === status?.selectedSubscriptionId;
+    const updateSchedule = subscription.kind === 'url'
+      ? selected ? '链接订阅 · 每 6 小时更新' : '链接订阅 · 可手动更新'
+      : '本地 YAML · 手动重新导入';
+    return (
+      <article className="network-subscription-row" key={subscription.id} aria-label={`订阅 ${subscription.name}`}>
+        <div className="network-subscription-copy">
+          <strong className="network-subscription-name">{subscription.name}</strong>
+          <p className="network-muted">{subscription.nodeCount} 个节点</p>
+          {subscription.error && <p className="network-danger-text" role="status">{safeError(subscription.error)}</p>}
+        </div>
+        <div className="network-subscription-actions">
+          <button type="button" aria-pressed={selected} disabled={blocked || dirty || selected || !!subscription.error} onClick={() => void run('network_select_subscription', { id: subscription.id }, `已选用 ${subscription.name}`)}>{selected ? '已选用' : '选用'}</button>
+          <details className="network-subscription-menu">
+            <summary>管理<span className="network-sr-only"> {subscription.name}</span></summary>
+            <div className="network-subscription-menu-actions">
+              <div className="network-subscription-meta">
+                <div>{updateSchedule}</div>
+                <div className="network-timestamp">更新：{date(subscription.updatedAt)}</div>
+              </div>
+              <button type="button" disabled={blocked || dirty || !!subscription.requiresUpgrade || subscription.kind !== 'url' || (!!status?.settings.enabled && !status.nodes.length)} onClick={() => void run('network_refresh', { id: subscription.id, systemProxy: false }, '订阅更新已处理')}>更新订阅</button>
+              {subscription.kind === 'url' && <button type="button" disabled={blocked || dirty || !!subscription.requiresUpgrade} onClick={() => void run('network_refresh', { id: subscription.id, systemProxy: true }, '已通过系统代理更新订阅')}>通过系统代理更新</button>}
+              <button type="button" className="network-danger-text" disabled={blocked || dirty || !!subscription.requiresUpgrade} onClick={() => { setLocalError(''); setRemoving(subscription); }}>移除订阅</button>
+            </div>
+          </details>
+        </div>
+      </article>
+    );
+  };
+
   return <div className="network-card-group" role="group" aria-label="代理与节点">
     <div className="network-group-heading"><div><h2>代理与节点</h2><p>Codex 订阅池专用网络</p></div><span className={'badge ' + (status?.settings.enabled ? '' : 'neutral')}>{status ? status.settings.enabled ? '内置代理' : '系统代理' : '状态未知'}</span></div>
     {readError && <div className="network-callout network-danger" role="alert"><span>网络状态读取失败：{readError}</span><button type="button" onClick={() => { reader.current?.invalidate(); refresh(); }}>重试读取网络状态</button></div>}
@@ -214,23 +249,16 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
         </section>
 
         <section className="network-section network-subscription-section" aria-label="代理订阅">
-          <div className="network-card-heading"><div><h3>我的订阅 <span className="network-count">{status.subscriptions?.length ?? 0}</span></h3><p className="network-muted">可保存多个，每次选用一个；添加不会替换已有订阅。</p></div><button type="button" className="network-primary" disabled={blocked || dirty} onClick={() => { setLocalError(''); setImportOpen(true); }}>添加订阅</button></div>
-          {!status.subscriptions?.length ? <div className="network-empty">尚未导入订阅</div> : <div className="network-subscription-list">{status.subscriptions.map((subscription, index) => {
-            const selected = subscription.id === status.selectedSubscriptionId;
-            return <article className={'network-subscription-row' + (selected ? ' is-selected' : '')} key={subscription.id} aria-label={`订阅 ${subscription.name}`}>
-              <span className="network-receipt-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-              <div className="network-subscription-copy"><strong className="network-subscription-name">{subscription.name}</strong><p className="network-muted">{subscription.nodeCount} 个节点 · {subscription.kind === 'url' ? selected ? '链接订阅 · 每 6 小时更新' : '链接订阅 · 可手动更新' : '本地 YAML · 手动重新导入'}</p><p className="network-timestamp">更新：{date(subscription.updatedAt)}</p>
-                {subscription.error && <p className="network-danger-text" role="status">{safeError(subscription.error)}</p>}
-              </div>
-              <div className="network-subscription-actions"><button type="button" aria-pressed={selected} disabled={blocked || dirty || selected || !!subscription.error} onClick={() => void run('network_select_subscription', { id: subscription.id }, `已选用 ${subscription.name}`)}>{selected ? '已选用' : '选用'}</button>
-                <details className="network-subscription-menu"><summary>管理<span className="network-sr-only"> {subscription.name}</span></summary><div className="network-subscription-menu-actions">
-                  <button type="button" disabled={blocked || dirty || !!subscription.requiresUpgrade || subscription.kind !== 'url' || status.settings.enabled && !status.nodes.length} onClick={() => void run('network_refresh', { id: subscription.id, systemProxy: false }, '订阅更新已处理')}>更新订阅</button>
-                  {subscription.kind === 'url' && <button type="button" disabled={blocked || dirty || !!subscription.requiresUpgrade} onClick={() => void run('network_refresh', { id: subscription.id, systemProxy: true }, '已通过系统代理更新订阅')}>通过系统代理更新</button>}
-                  <button type="button" className="network-danger-text" disabled={blocked || dirty || !!subscription.requiresUpgrade} onClick={() => { setLocalError(''); setRemoving(subscription); }}>移除订阅</button>
-                </div></details>
-              </div>
-            </article>;
-          })}</div>}
+          <div className="network-card-heading">
+            <h3>我的订阅 <span className="network-count">{subscriptions.length}</span></h3>
+            <button type="button" className="network-primary" disabled={blocked || dirty} onClick={() => { setLocalError(''); setImportOpen(true); }}>添加订阅</button>
+          </div>
+          {!subscriptions.length && <div className="network-empty">尚未导入订阅</div>}
+          {visibleSubscription && renderSubscription(visibleSubscription)}
+          {!!otherSubscriptions.length && <details className="network-all-subscriptions">
+            <summary><span className="network-disclosure-label">查看全部订阅</span></summary>
+            {otherSubscriptions.map(renderSubscription)}
+          </details>}
           {!!status.skippedNodes && <p className="network-muted">已跳过 {status.skippedNodes} 个不支持、依赖外部配置或重复的节点。</p>}
           {!!status.importWarnings?.length && <p className="network-callout" role="status">{status.importWarnings.join('；')}</p>}
         </section>
@@ -260,45 +288,53 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
           <div className="network-actions network-save-row"><button type="button" className="network-primary" disabled={blocked || !dirty || (draft.mode === 'fixed' && !eligible.some(node => node.id === draft.fixedNodeId))} onClick={() => void run('network_save_settings', { settings: { ...draft, enabled: status.settings.enabled } }, '节点策略已保存')}>保存节点策略</button>{dirty && <><button type="button" disabled={blocked} onClick={() => { dirtyRef.current = false; setDraft(copySettings(status.settings)); }}>放弃修改</button><span className="network-unsaved" role="status">有未保存的策略修改</span></>}</div>
         </section></details>
 
-        <section className="network-section network-nodes-section" aria-label="代理节点列表">
-          <div className="network-card-heading"><div><h3>地区与节点</h3><p className="network-muted">仅显示当前订阅。{status.settings.mode === 'fixed' ? '已固定节点；需要自动切换时可在高级设置中调整。' : '默认自动选点，也可展开地区后手动选择。'}</p></div><button type="button" disabled={blocked || dirty || !status.nodes.length} onClick={() => void run('network_check', { ids: null })}>{operation === 'network_check' ? '正在检测…' : '测试全部延迟'}</button></div>
-          {!!status.nodes.length && <label className="network-search-label">查找节点<input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder="节点名称或地区" /></label>}
-          <div className="network-region-list">
-            {!visibleNodes.length && <p className="network-empty">{status.nodes.length ? '没有匹配的节点' : '导入订阅后在这里查看和选择节点'}</p>}
-            {regions.map(region => {
-              const nodes = visibleNodes.filter(node => effectiveRegion(node) === region);
-              if (!nodes.length) return null;
-              const localNodes = orderedNodes.filter(node => effectiveRegion(node) === region);
-              const healthy = nodes.filter(node => node.health === 'healthy').length;
-              return <details className="network-region-group" key={region}>
-                <summary><span>{regionLabel(region)}</span><span className="network-region-count">{nodes.length} 个节点 · {healthy} 个基础健康</span>{draft.allowedRegions.includes(region) && <span className="network-allowed-tag">允许使用</span>}</summary>
-                <div className="network-node-list">{nodes.map(node => {
-                  const excluded = draft.excludedNodeIds.includes(node.id);
-                  const index = localNodes.findIndex(value => value.id === node.id);
-                  const selectable = !excluded && draft.allowedRegions.includes(region) && region !== 'UNKNOWN';
-                  const selected = status.currentNodeId === node.id;
-                  return <article className={'network-node' + (selected ? ' is-current' : '') + (excluded ? ' is-excluded' : '')} key={node.id} aria-label={`节点 ${node.name}`}>
-                    <div className="network-node-main"><div className="network-node-heading"><strong>{node.name}</strong>{selected && <span className="network-current-tag">当前节点</span>}{excluded && <span className="network-muted">已排除</span>}</div>
-                      <div className="network-node-health"><span className={`network-health network-health-${node.health}`}>{healthNames[node.health]}</span>{node.delayMs !== null && <span>{node.delayMs} ms</span>}<span>检测：{date(node.lastCheckedAt)}</span>{node.cooldownUntil !== null && node.cooldownUntil * 1000 > Date.now() && <span>冷却至 {date(node.cooldownUntil)}</span>}</div>
-                      <div className="network-node-business">近期业务：{node.businessSuccesses + node.businessFailures > 0 ? `成功 ${node.businessSuccesses} · 失败 ${node.businessFailures}` : '尚无记录'}<span>地区：{draft.regionOverrides[node.id] ? '手动归类' : '名称推断'}</span></div>
-                    </div>
-                    <div className="network-node-actions"><button type="button" disabled={blocked || dirty || excluded} onClick={() => void run('network_check', { ids: [node.id] })}>测试延迟</button>
-                      <button type="button" disabled={blocked || dirty || !selectable} onClick={() => void run('network_select', { id: node.id, fixed: false }, '已选为当前节点，自动模式会在故障时使用备用')}>使用</button>
-                      {advancedOpen && <><button type="button" disabled={blocked || dirty || !selectable} onClick={() => void run('network_select', { id: node.id, fixed: true }, '已固定节点，故障时等待恢复或手动选择')}>固定</button>
+        <details className="network-nodes-disclosure">
+          <summary>
+            <span className="network-disclosure-label">地区与节点</span>
+            <span className="network-node-total"><strong>{eligible.length} / {status.nodes.length}</strong> 个可选节点</span>
+          </summary>
+          <section className="network-section network-nodes-section" aria-label="代理节点列表">
+            <div className="network-card-heading">
+              <p className="network-muted">仅显示当前订阅。{status.settings.mode === 'fixed' ? '已固定节点；需要自动切换时可在高级设置中调整。' : '默认自动选点，也可展开地区后手动选择。'}</p>
+              <button type="button" disabled={blocked || dirty || !status.nodes.length} onClick={() => void run('network_check', { ids: null })}>{operation === 'network_check' ? '正在检测…' : '测试全部延迟'}</button>
+            </div>
+            {!!status.nodes.length && <label className="network-search-label">查找节点<input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder="节点名称或地区" /></label>}
+            <div className="network-region-list">
+              {!visibleNodes.length && <p className="network-empty">{status.nodes.length ? '没有匹配的节点' : '导入订阅后在这里查看和选择节点'}</p>}
+              {regions.map(region => {
+                const nodes = visibleNodes.filter(node => effectiveRegion(node) === region);
+                if (!nodes.length) return null;
+                const localNodes = orderedNodes.filter(node => effectiveRegion(node) === region);
+                const healthy = nodes.filter(node => node.health === 'healthy').length;
+                return <details className="network-region-group" key={region}>
+                  <summary><span>{regionLabel(region)}</span><span className="network-region-count">{nodes.length} 个节点 · {healthy} 个基础健康</span>{draft.allowedRegions.includes(region) && <span className="network-allowed-tag">允许使用</span>}</summary>
+                  <div className="network-node-list">{nodes.map(node => {
+                    const excluded = draft.excludedNodeIds.includes(node.id);
+                    const index = localNodes.findIndex(value => value.id === node.id);
+                    const selectable = !excluded && draft.allowedRegions.includes(region) && region !== 'UNKNOWN';
+                    const selected = status.currentNodeId === node.id;
+                    return <article className={'network-node' + (selected ? ' is-current' : '') + (excluded ? ' is-excluded' : '')} key={node.id} aria-label={`节点 ${node.name}`}>
+                      <div className="network-node-main"><div className="network-node-heading"><strong>{node.name}</strong>{selected && <span className="network-current-tag">当前节点</span>}{excluded && <span className="network-muted">已排除</span>}</div>
+                        <div className="network-node-health"><span className={`network-health network-health-${node.health}`}>{healthNames[node.health]}</span>{node.delayMs !== null && <span>{node.delayMs} ms</span>}<span>检测：{date(node.lastCheckedAt)}</span>{node.cooldownUntil !== null && node.cooldownUntil * 1000 > Date.now() && <span>冷却至 {date(node.cooldownUntil)}</span>}</div>
+                        <div className="network-node-business">近期业务：{node.businessSuccesses + node.businessFailures > 0 ? `成功 ${node.businessSuccesses} · 失败 ${node.businessFailures}` : '尚无记录'}<span>地区：{draft.regionOverrides[node.id] ? '手动归类' : '名称推断'}</span></div>
+                      </div>
+                      <div className="network-node-actions"><button type="button" disabled={blocked || dirty || excluded} onClick={() => void run('network_check', { ids: [node.id] })}>测试延迟</button>
+                        <button type="button" disabled={blocked || dirty || !selectable} onClick={() => void run('network_select', { id: node.id, fixed: false }, '已选为当前节点，自动模式会在故障时使用备用')}>使用</button>
+                        {advancedOpen && <><button type="button" disabled={blocked || dirty || !selectable} onClick={() => void run('network_select', { id: node.id, fixed: true }, '已固定节点，故障时等待恢复或手动选择')}>固定</button>
 
-                      <button type="button" disabled={blocked} onClick={() => { setEditNode(node); setEditRegion(effectiveRegion(node)); setEditError(''); }}>地区</button>
-                      <label className="network-exclude"><input type="checkbox" checked={excluded} disabled={blocked} onChange={event => changeDraft({ ...draft, excludedNodeIds: event.target.checked ? [...draft.excludedNodeIds, node.id] : draft.excludedNodeIds.filter(id => id !== node.id) })} />排除</label>
-                      <div className="network-order-actions"><button type="button" aria-label={`上移节点 ${node.name}`} disabled={blocked || index === 0} onClick={() => moveNode(node, -1)}>↑</button><button type="button" aria-label={`下移节点 ${node.name}`} disabled={blocked || index === localNodes.length - 1} onClick={() => moveNode(node, 1)}>↓</button></div></>}
-                    </div>
-                  </article>;
-                })}</div>
-              </details>;
-            })}
-          </div>
-          <p className="network-health-note">基础检测不代表真实业务一定可用。</p>
-        </section>
+                        <button type="button" disabled={blocked} onClick={() => { setEditNode(node); setEditRegion(effectiveRegion(node)); setEditError(''); }}>地区</button>
+                        <label className="network-exclude"><input type="checkbox" checked={excluded} disabled={blocked} onChange={event => changeDraft({ ...draft, excludedNodeIds: event.target.checked ? [...draft.excludedNodeIds, node.id] : draft.excludedNodeIds.filter(id => id !== node.id) })} />排除</label>
+                        <div className="network-order-actions"><button type="button" aria-label={`上移节点 ${node.name}`} disabled={blocked || index === 0} onClick={() => moveNode(node, -1)}>↑</button><button type="button" aria-label={`下移节点 ${node.name}`} disabled={blocked || index === localNodes.length - 1} onClick={() => moveNode(node, 1)}>↓</button></div></>}
+                      </div>
+                    </article>;
+                  })}</div>
+                </details>;
+              })}
+            </div>
+            <p className="network-health-note">基础检测不代表真实业务一定可用。</p>
+          </section>
+        </details>
       </div>
-      <div className="network-receipt-total"><span>当前可选节点</span><strong>{eligible.length}<small> / {status.nodes.length}</small></strong></div>
       {status.pendingUpdate && <p className="network-callout" role="status">新订阅已验证，正在等待在途请求完成后应用；当前请求继续使用原节点。</p>}
       {busy && <p className="network-operation" role="status"><span className="spinner" />{operation === 'network_check' ? `正在测试延迟 · ${status.nodes.filter(n => n.lastCheckedAt !== null && n.lastCheckedAt >= operationStarted.current).length} 个节点已更新 · 已用 ${elapsed} 秒` : operation === 'network_import' ? '正在导入并验证订阅' : operation === 'network_refresh' ? '正在更新订阅' : '正在处理网络操作；如有在途请求，会等待其完成'}{operation === 'network_check' && <button type="button" onClick={() => void invoke('network_cancel_check').catch(e => onError(safeError(e)))}>停止测速</button>}</p>}
       {status.error && <p className="network-callout network-danger" role="alert">{safeError(status.error)}</p>}

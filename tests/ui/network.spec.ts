@@ -107,7 +107,14 @@ const calls = (page: Page, command: string) => page.evaluate(command => (window 
 const subscription = (page: Page, name = '公开测试订阅') => group(page).getByRole('article', { name: '订阅 ' + name, exact: true });
 const manage = (page: Page, name = '公开测试订阅') => subscription(page, name).locator('summary').click();
 const advanced = (page: Page) => group(page).locator('.network-advanced-settings > summary').click();
-const expandRegion = (page: Page, name: string) => group(page).locator('.network-region-group').filter({ has: page.locator('summary').filter({ hasText: name }) }).locator('summary').click();
+const allSubscriptions = (page: Page) => group(page).getByText('查看全部订阅', { exact: true });
+const nodeSummary = (page: Page) => group(page).locator('.network-nodes-disclosure > summary');
+const expandRegion = async (page: Page, name: string) => {
+  if (await group(page).locator('.network-nodes-disclosure:not([open]) > summary').count()) {
+    await nodeSummary(page).click();
+  }
+  await group(page).locator('.network-region-group > summary').filter({ hasText: name }).click();
+};
 
 test('network cards belong to connection settings and pool and kernel states remain separate', async ({ page }) => {
   await fixture(page, { enabled: true });
@@ -164,9 +171,11 @@ test('an import failure hides the address and local YAML is passed only to the i
   await dialog.locator('input[type=file]').setInputFiles({ name: 'public-fixture.yaml', mimeType: 'application/yaml', buffer: Buffer.from(yaml) });
   await expect(dialog).not.toBeVisible();
   expect((await calls(page, 'network_import')).at(-1).args.input).toEqual({ yaml, url: null, name: '本地订阅' });
-  await expect(group(page)).toContainText('本地 YAML · 手动重新导入');
+  const localSubscription = subscription(page, '本地订阅');
+  await expect(localSubscription.getByText('本地 YAML · 手动重新导入', { exact: true })).not.toBeVisible();
   await manage(page, '本地订阅');
-  await expect(subscription(page, '本地订阅').getByRole('button', { name: '更新订阅', exact: true })).toBeDisabled();
+  await expect(localSubscription.getByText('本地 YAML · 手动重新导入', { exact: true })).toBeVisible();
+  await expect(localSubscription.getByRole('button', { name: '更新订阅', exact: true })).toBeDisabled();
 });
 
 async function addSubscription(page: Page, name: string) {
@@ -182,11 +191,19 @@ test('multiple subscriptions are added separately and only an explicit choice ch
   await fixture(page, { enabled: true });
   await addSubscription(page, '备用订阅');
   await addSubscription(page, '旅行订阅');
-  await expect(group(page).locator('.network-subscription-row')).toHaveCount(3);
   await expect(subscription(page).getByRole('button', { name: '已选用', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(subscription(page, '备用订阅')).not.toBeVisible();
+  await expect(subscription(page, '旅行订阅')).not.toBeVisible();
+  await expect(subscription(page).getByText('链接订阅 · 每 6 小时更新', { exact: true })).not.toBeVisible();
+  await manage(page);
+  await expect(subscription(page).getByText('链接订阅 · 每 6 小时更新', { exact: true })).toBeVisible();
+  await expect(subscription(page).getByText(/^更新：/)).toBeVisible();
+  await manage(page);
   await expect(group(page).getByRole('region', { name: '专用网络状态' })).toContainText('已选订阅：公开测试订阅');
   expect(await calls(page, 'network_select_subscription')).toHaveLength(0);
   expect(await calls(page, 'network_set_enabled')).toHaveLength(0);
+  await allSubscriptions(page).click();
+  await expect(subscription(page, '旅行订阅')).toBeVisible();
   await manage(page, '备用订阅');
   await subscription(page, '备用订阅').getByRole('button', { name: '更新订阅', exact: true }).click();
   expect((await calls(page, 'network_refresh')).at(-1).args).toEqual({ id: 'imported-1', systemProxy: false });
@@ -194,7 +211,7 @@ test('multiple subscriptions are added separately and only an explicit choice ch
   await subscription(page, '备用订阅').getByRole('button', { name: '选用', exact: true }).click();
   expect((await calls(page, 'network_select_subscription')).at(-1).args).toEqual({ id: 'imported-1' });
   await expect(group(page).getByRole('region', { name: '专用网络状态' })).toContainText('已选订阅：备用订阅');
-  await expect(group(page).locator('.network-receipt-total')).toContainText('1 / 1');
+  await expect(nodeSummary(page)).toContainText('1 / 1');
   await advanced(page);
   await group(page).getByRole('checkbox', { name: '日本 JP', exact: true }).uncheck();
   await expect(subscription(page).getByRole('button', { name: '选用', exact: true })).toBeDisabled();
@@ -203,12 +220,13 @@ test('multiple subscriptions are added separately and only an explicit choice ch
   await group(page).getByRole('button', { name: '放弃修改', exact: true }).click();
   await subscription(page).getByRole('button', { name: '选用', exact: true }).click();
   await expect(group(page).getByRole('checkbox', { name: '美国 US', exact: true })).toBeChecked();
-  await expect(group(page).locator('.network-receipt-total')).toContainText('3 / 4');
+  await expect(nodeSummary(page)).toContainText('3 / 4');
 });
 
 test('removing an inactive subscription keeps the connection and removing the selected one does not select a replacement', async ({ page }) => {
   await fixture(page, { enabled: true });
   await addSubscription(page, '备用订阅');
+  await allSubscriptions(page).click();
   await manage(page, '备用订阅');
   await subscription(page, '备用订阅').getByRole('button', { name: '移除订阅', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '移除代理订阅', exact: true });
@@ -281,6 +299,10 @@ test('a thousand nodes stay contained in light and dark narrow settings and remo
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await fixture(page, { many: true });
   const screenshots = mkdtempSync(join(tmpdir(), 'fusion-network-ui-'));
+  await expect(nodeSummary(page)).toContainText('1000 / 1000');
+  await expect(group(page).getByRole('searchbox', { name: '查找节点' })).not.toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await group(page).screenshot({ path: join(screenshots, 'network-collapsed-narrow.png') });
   await expandRegion(page, '日本');
   await expect(group(page).locator('.network-node')).toHaveCount(1000);
   for (const theme of ['light', 'dark']) {
@@ -301,12 +323,36 @@ test('a thousand nodes stay contained in light and dark narrow settings and remo
   console.log('Network card UI screenshots:', screenshots);
 });
 
-test('node delay testing is visible before enabling the dedicated proxy', async ({ page }) => {
-  await fixture(page);await page.getByRole('button',{name:'连接与设置',exact:true}).click();
-  const all=group(page).getByRole('button',{name:'测试全部延迟',exact:true});
-  await expect(all).toBeEnabled();await all.click();
-  expect(await calls(page,'network_check')).toHaveLength(1);
-  expect(await calls(page,'network_set_enabled')).toHaveLength(0);
+test('node tools are collapsed by default and available without enabling the dedicated proxy', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await fixture(page);
+  const all = group(page).getByRole('button', { name: '测试全部延迟', exact: true });
+  const search = group(page).getByRole('searchbox', { name: '查找节点' });
+  await expect(nodeSummary(page)).toContainText('3 / 4 个可选节点');
+  await expect(group(page).getByRole('button', { name: '使用内置代理', exact: true })).toBeVisible();
+  await expect(subscription(page)).toBeVisible();
+  await expect(all).not.toBeVisible();
+  await expect(search).not.toBeVisible();
+  const screenshots = mkdtempSync(join(tmpdir(), 'fusion-network-ui-'));
+  await group(page).screenshot({ path: join(screenshots, 'network-collapsed-desktop.png') });
+  await nodeSummary(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(search).toBeVisible();
+  await expect(all).toBeEnabled();
+  await expect(group(page).getByRole('article', { name: '节点 美国 备用线路' })).not.toBeVisible();
+  await search.fill('美国');
+  await expandRegion(page, '美国');
+  await expect(group(page).getByRole('article', { name: '节点 美国 备用线路' })).toBeVisible();
+  await all.click();
+  expect((await calls(page, 'network_check')).map(call => call.args)).toEqual([{ ids: null }]);
+  await nodeSummary(page).click();
+  await expect(search).not.toBeVisible();
+  await expect(nodeSummary(page)).toContainText('3 / 4 个可选节点');
+  expect(await calls(page, 'network_select')).toHaveLength(0);
+  expect(await calls(page, 'network_set_enabled')).toHaveLength(0);
+  expect(pageErrors).toEqual([]);
+  console.log('Network card UI screenshot:', screenshots);
 });
 
 test('slow subscription import shows progress and can continue outside the dialog', async ({ page }) => {
