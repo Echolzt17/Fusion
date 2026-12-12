@@ -539,6 +539,21 @@ mod tests {
         println!("{}", serde_json::to_string(&identity.client).unwrap());
     }
     #[test]
+    #[ignore = "Exercise an already verified Store engine path without activating Codex"]
+    fn actual_store_engine_path_used_by_running_client() {
+        let root = tempfile::tempdir().unwrap();
+        let store = pool_core::storage::Store::open(&root.path().join("pool.sqlite")).unwrap();
+        let installed = installed_client().unwrap();
+        // An active Store desktop can use resources/codex.exe itself. Resolve
+        // that path via the running-client code path, with no cold-start proof.
+        let identity = pool_core::compatibility::ClientIdentity::inspect(
+            installed.version.clone(), &installed.desktop, installed.engine(),
+        ).unwrap();
+        assert_eq!(identity.engine_path, installed.engine());
+        pool_core::compatibility::ensure_verified(&store, &identity).unwrap();
+        println!("{}", serde_json::to_string(&identity.client).unwrap());
+    }
+    #[test]
     fn system_activation_helper_works_with_broken_path_and_module_path() {
         use std::{os::windows::process::CommandExt, process::{Command, Stdio}};
         let root = tempfile::tempdir().unwrap();

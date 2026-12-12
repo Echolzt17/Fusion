@@ -6,16 +6,16 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.25 · Windows 10 / 11 x64**
+**当前版本：1.0.26 · Windows 10 / 11 x64**
 
-[下载 v1.0.25 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.25/Fusion_1.0.25_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.25) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.26 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.26/Fusion_1.0.26_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.26) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.25 的改进
+## v1.0.26 的改进
 
-- 「连接与设置」的「地区与节点」默认收起，可直接查看可选节点数。展开后可搜索、测速，再按地区选择节点。
-- 当前连接与选用的订阅继续常驻。其他订阅按需展开，更新时间与更新频率移入订阅「管理」。
+- 修复 Codex 商店包内核可读、直接执行受 Windows 限制时，Fusion 无法读取内核版本的问题。
+- 适配新版 Codex 内核在启动时查询工作区的行为，修复隔离登录识别检查超时。
 
 ## Fusion 能做什么？
 

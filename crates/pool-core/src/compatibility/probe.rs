@@ -179,6 +179,19 @@ async fn image(shared: Shared, h: HeaderMap, v: Value, edit: bool) -> Response {
 }
 fn router(shared: Shared) -> Router {
     Router::new()
+        // The isolated signed-in fixture selects this personal workspace.
+        // Newer app servers wait for its routing discovery before reporting login.
+        .route("/api/codex/accounts/check", get(|| async {
+            Json(json!({
+                "accounts": {"fixture-account": {
+                    "account": {"account_id": "fixture-account", "structure": "personal",
+                        "plan_type": "plus", "is_deactivated": false},
+                    "features": [],
+                    "entitlement": {"has_active_subscription": true}
+                }},
+                "account_ordering": ["fixture-account"]
+            }))
+        }))
         .route("/v1/models", get(models))
         .route("/v1/responses", post(responses))
         .route(

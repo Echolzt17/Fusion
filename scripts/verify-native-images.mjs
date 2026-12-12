@@ -21,6 +21,17 @@ let calls = 0;
 let failure;
 const server = createServer(async (req, res) => {
   try {
+    if (req.method === 'GET' && req.url === '/api/codex/accounts/check') {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({
+        accounts: { 'fixture-account': {
+          account: { account_id: 'fixture-account', structure: 'personal', plan_type: 'plus', is_deactivated: false },
+          features: [],
+          entitlement: { has_active_subscription: true },
+        } },
+        account_ordering: ['fixture-account'],
+      }));
+    }
     if (!req.url.startsWith('/v1/')) { req.resume(); res.setHeader('content-type','application/json'); res.end(JSON.stringify({plan_type:'plus',rate_limit:{allowed:true,limit_reached:false}})); return; }
     const chunks = [];
     for await (const b of req) chunks.push(b);

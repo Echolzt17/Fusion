@@ -36,15 +36,15 @@ pub struct ClientIdentity {
     pub client: ClientVersion,
     pub engine_path: PathBuf,
     pub key: String,
+    bundled: bool,
 }
 impl ClientIdentity {
     // Desktop layer proves the registered package before cold activation, or
     // user/session/parent ownership for an already running desktop engine.
     pub fn inspect(desktop: String, desktop_path: &Path, engine_path: PathBuf) -> Result<Self> {
-        let executable = engine_path.clone();
-        Self::inspect_with_executable(desktop, desktop_path, engine_path, &executable)
+        Self::inspect_with_executable(desktop, desktop_path, engine_path, None)
     }
-    fn inspect_with_executable(desktop: String, desktop_path: &Path, engine_path: PathBuf, executable: &Path) -> Result<Self> {
+    fn inspect_with_executable(desktop: String, desktop_path: &Path, engine_path: PathBuf, staged: Option<&Path>) -> Result<Self> {
         // Large desktop engines must not be reread on every UI poll/restart.
         // A fresh Fusion process still hashes the file; changes invalidate this
         // in-memory optimization, and the persisted certificate binds full bytes.
@@ -69,14 +69,13 @@ impl ClientIdentity {
                 return Ok(identity.clone());
             }
         }
-        let root = tempfile::tempdir().map_err(|_| "无法创建客户端检查临时目录")?;
-        let mut command = probe::isolated_command(executable, root.path());
-        command.arg("--version");
-        let engine = bounded_output(&mut command, Duration::from_secs(5))
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| s.starts_with("codex-cli ") && s.len() <= 120)
-            .ok_or("无法读取 Codex 内核版本；请检查安全软件是否阻止启动检查进程")?;
+        let bundled = staged.is_some() || (cfg!(windows) && engine_path.as_os_str()
+            .eq_ignore_ascii_case(desktop_path.with_file_name("resources").join("codex.exe").as_os_str()));
+        let engine = match staged {
+            Some(executable) => read_engine_version(executable)?,
+            None if bundled => with_bundled_engine(&engine_path, read_engine_version)?,
+            None => read_engine_version(&engine_path)?,
+        };
         let client = ClientVersion {
             desktop: Some(desktop),
             engine: Some(engine),
@@ -90,25 +89,57 @@ impl ClientIdentity {
             client,
             engine_path,
             key,
+            bundled,
         };
         *cache = Some((stamp, identity.clone()));
         Ok(identity)
     }
+
+    fn verify_protocol(&self) -> Result<()> {
+        if self.bundled {
+            with_bundled_engine(&self.engine_path, probe::run)
+        } else {
+            probe::run(&self.engine_path)
+        }
+    }
 }
+
+fn read_engine_version(executable: &Path) -> Result<String> {
+    let root = tempfile::tempdir().map_err(|_| "无法创建客户端检查临时目录")?;
+    let mut command = probe::isolated_command(executable, root.path());
+    command.arg("--version");
+    let bytes = bounded_output(&mut command, Duration::from_secs(5))?;
+    String::from_utf8(bytes)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.starts_with("codex-cli ") && s.len() <= 120)
+        .ok_or_else(|| "无法读取 Codex 内核版本：版本输出格式不受支持".into())
+}
+
 // Store package ACLs can deny direct CreateProcess even though the signed
 // bundled engine is readable. Probe only a temporary byte copy, while keeping
 // identity/certificates bound to the original package path and file contents.
 pub fn inspect_bundled(store: &Store, desktop: String, desktop_path: &Path, engine_path: PathBuf) -> Result<ClientIdentity> {
+    with_bundled_engine(&engine_path, |executable| {
+        let identity = ClientIdentity::inspect_with_executable(
+            desktop, desktop_path, engine_path.clone(), Some(executable),
+        )?;
+        serialized_verify(store, &identity, || probe::run(executable))?;
+        Ok(identity)
+    })
+}
+
+fn with_bundled_engine<T>(engine_path: &Path, check: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     fn stamp(path: &Path) -> Result<(u64, std::time::SystemTime)> {
         let metadata = std::fs::metadata(path).map_err(|_| "无法读取 Codex 包内内核")?;
         Ok((metadata.len(), metadata.modified().map_err(|_| "无法核验 Codex 包内内核时间")?))
     }
-    let before = stamp(&engine_path)?;
+    let before = stamp(engine_path)?;
     let root = tempfile::tempdir().map_err(|_| "无法创建包内内核检查临时目录")?;
     let executable = root.path().join(if cfg!(windows) { "codex.exe" } else { "codex" });
     // Copy bytes rather than package ACLs. Never write back to the client.
     let copied = std::io::copy(
-        &mut std::fs::File::open(&engine_path).map_err(|_| "无法读取 Codex 包内内核")?,
+        &mut std::fs::File::open(engine_path).map_err(|_| "无法读取 Codex 包内内核")?,
         &mut std::fs::File::create(&executable).map_err(|_| "无法准备包内内核临时副本")?,
     ).map_err(|_| "无法复制包内内核用于隔离检查")?;
     #[cfg(unix)]
@@ -117,15 +148,14 @@ pub fn inspect_bundled(store: &Store, desktop: String, desktop_path: &Path, engi
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
             .map_err(|_| "无法设置包内内核检查权限")?;
     }
-    if copied != before.0 || stamp(&engine_path)? != before {
+    if copied != before.0 || stamp(engine_path)? != before {
         return Err("检查期间 Codex 包内内核已变化，请等待更新完成后重试".into());
     }
-    let identity = ClientIdentity::inspect_with_executable(desktop, desktop_path, engine_path.clone(), &executable)?;
-    serialized_verify(store, &identity, || probe::run(&executable))?;
-    if stamp(&engine_path)? != before {
+    let result = check(&executable)?;
+    if stamp(engine_path)? != before {
         return Err("检查期间 Codex 包内内核已变化，请等待更新完成后重试".into());
     }
-    Ok(identity)
+    Ok(result)
 }
 #[derive(Serialize, Deserialize)]
 struct Certificate {
@@ -155,7 +185,7 @@ fn certificate_matches(store: &Store, identity: &ClientIdentity) -> Result<bool>
         }))
 }
 pub fn ensure_verified(store: &Store, identity: &ClientIdentity) -> Result<()> {
-    serialized_verify(store, identity, || probe::run(&identity.engine_path))
+    serialized_verify(store, identity, || identity.verify_protocol())
 }
 // A desktop may extract its bundled engine into a managed runtime directory.
 // Carry protocol evidence across that path change only when the actual engine
@@ -165,7 +195,7 @@ pub fn ensure_verified_after_launch(store: &Store, identity: &ClientIdentity, pr
         if certificate_matches(store, prepared)? && same_prepared_engine(identity, prepared, desktop_path)? {
             Ok(Some(prepared.key.clone()))
         } else {
-            probe::run(&identity.engine_path).map(|()| None)
+            identity.verify_protocol().map(|()| None)
         }
     })
 }
@@ -336,51 +366,49 @@ pub fn status(
         desktop_acceptance: "pending",
     })
 }
-fn bounded_output(command: &mut std::process::Command, timeout: Duration) -> Option<Vec<u8>> {
-    use std::{
-        fs::OpenOptions,
-        io::{Read, Seek},
-        process::Stdio,
-    };
-    let path = std::env::temp_dir().join(format!("fusion-version-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .ok()?;
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(file.try_clone().ok()?))
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => return None,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
+fn bounded_output(command: &mut std::process::Command, timeout: Duration) -> Result<Vec<u8>> {
+    use std::{io::Seek, process::Stdio};
+    const OUTPUT_ERROR: &str = "无法读取 Codex 内核版本：临时输出不可用";
+    let mut file = tempfile::tempfile().map_err(|_| OUTPUT_ERROR)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file.try_clone().map_err(|_| OUTPUT_ERROR)?))
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            // The OS code is enough to distinguish denied execution and a
+            // missing executable; never surface paths or child stderr.
+            match error.raw_os_error() {
+                Some(code) => format!("无法读取 Codex 内核版本：无法启动检查进程（系统错误码 {code}）"),
+                None => "无法读取 Codex 内核版本：无法启动检查进程".into(),
             }
-        }
-        if file.metadata().ok()?.len() > 8192 {
-            return None;
-        }
-        file.rewind().ok()?;
-        let mut bytes = Vec::new();
-        file.take(8192).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    })();
-    let _ = std::fs::remove_file(path);
-    result
+        })?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let reason = match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(match status.code() {
+                Some(code) => format!("无法读取 Codex 内核版本：检查进程退出（退出码 {code}）"),
+                None => "无法读取 Codex 内核版本：检查进程异常退出".into(),
+            }),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Ok(None) => "版本检查超时",
+            Err(_) => "无法读取检查进程状态",
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("无法读取 Codex 内核版本：{reason}"));
+    }
+    file.rewind().map_err(|_| OUTPUT_ERROR)?;
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes).map_err(|_| OUTPUT_ERROR)?;
+    if bytes.len() > 8192 {
+        return Err("无法读取 Codex 内核版本：版本输出超出限制".into());
+    }
+    Ok(bytes)
 }
 #[cfg(test)]
 mod tests {
@@ -399,11 +427,11 @@ mod tests {
         let client = ClientVersion { desktop: Some("26.1027.6604.0".into()), engine: Some("codex-cli 0.166.0".into()) };
         let prepared = ClientIdentity {
             key: identity_key(&client, &desktop, &bundled, &bundled).unwrap(),
-            client: client.clone(), engine_path: bundled,
+            client: client.clone(), engine_path: bundled, bundled: false,
         };
         let actual = ClientIdentity {
             key: identity_key(&client, &desktop, &runtime, &runtime).unwrap(),
-            client, engine_path: runtime.clone(),
+            client, engine_path: runtime.clone(), bundled: false,
         };
         verify_with(&store, &prepared, || Ok(())).unwrap();
         assert!(!certificate_matches(&store, &actual).unwrap());
@@ -451,7 +479,8 @@ mod tests {
             "Start-Sleep -Seconds 20",
         ]);
         let started = Instant::now();
-        assert!(bounded_output(&mut command, Duration::from_millis(150)).is_none());
+        let error = bounded_output(&mut command, Duration::from_millis(150)).unwrap_err();
+        assert!(error.contains("版本检查超时"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(3));
     }
     fn identity(key: &str) -> ClientIdentity {
@@ -462,6 +491,7 @@ mod tests {
             },
             key: key.into(),
             engine_path: PathBuf::from("not-executed"),
+            bundled: false,
         }
     }
     #[test]
