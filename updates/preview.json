@@ -1,11 +1,11 @@
 {
-  "version": "1.0.25",
-  "notes": "# Fusion 1.0.25\n\n## 本次重点\n\n- 「地区与节点」默认收起，标题显示可选节点数。展开后可搜索、测速，再按地区查看和选择节点。\n- 当前连接和代理切换按钮继续常驻，账号池、专用内核和运行状态集中在一行。\n- 当前订阅继续常驻。其他订阅通过「查看全部订阅」展开，更新频率和时间位于「管理」。\n\n## 验收状态\n\n- 桌面应用内升级与真实订阅测速仍待实机验收。\n",
-  "pub_date": "2026-12-11T07:35:32.272Z",
+  "version": "1.0.26",
+  "notes": "# Fusion 1.0.26\n\n## 本次重点\n\n- 修复 Fusion 直接运行商店包内核时可能被 Windows 拒绝，导致账号池无法启动的问题。\n- 适配新版 Codex 内核的工作区发现，修复隔离登录识别检查超时。\n- 启动提示会区分进程启动失败、超时、异常退出与版本输出问题。\n\n## 验收状态\n\n- 已使用实际 Windows 内核验证兼容检查。故障机覆盖安装、真实登录及对话仍待验收。\n",
+  "pub_date": "2026-12-12T15:24:49.723Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.25/Fusion_1.0.25_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVFtNVY2cks0c1ZqcDNzTGkzVjd3SGFSNXM0azBJT2x3YXY4UFBlLzRSU2g4bG9EVTB0K01yMVJabTkyZldFSERLdzFURVpmWTlNRnhtc2tFM1RLWXdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTc0NDQ5CWZpbGU6RnVzaW9uXzEuMC4yNV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI1ClVYc0tJY3Y3RDhSMWlpZFpZZUszQ2ZLNFBQRGkyci94VmFiZGtMd3NjM1kraDdHOUMzV3FOL1R2b2NsTFZWTTJIL3B5KzJrVTJwNWxJRWNYdllTN0NRPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.26/Fusion_1.0.26_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWZua1VHWFFoUUdzWFNVcktsRG00V3VjRlVMd0RHZHNmVW9aaXpGRklPSlplSzNETG1YMThYMWJTeU5PVzRSZlZ6cVp1c1FKVUhjZmxZdS9SSmEyaGdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDg5MDcyCWZpbGU6RnVzaW9uXzEuMC4yNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI2CllYRzhld0tLKy8yTUdxVDljajR4VDBVZ3R0eGNCWk9uN090K2lOMmNlbk1nckkreU82U3ROVzVLSXhxUFpncGFzNlVsMkcwYWIwZVNManJYRWhsTERnPT0K"
     }
   }
 }
