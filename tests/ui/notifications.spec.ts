@@ -2,6 +2,39 @@ import { test, expect } from '@playwright/test';
 import { createNotificationStore } from '../../src/notifications';
 import type { Log } from '../../src/PoolTelemetry';
 
+test('same-route incidents enrich a read notice without duplicating attempts or alerts', () => {
+  let notices: import('../../src/notifications').Notification[] = [];
+  const inbox = createNotificationStore(items => { notices = items; });
+  const at = Math.ceil(Date.now() / 1000);
+  const event = (id: string, recurring: boolean): Log => ({
+    id, at, operation: 'responses', account: null, status: 'upstream_header_timeout', elapsedMs: 27000, advice: '',
+    diagnostic: {
+      appVersion: '1.0.26', upstreamStatus: null, responseType: null, failureStage: 'connect',
+      proxySource: 'windows_static_configured', recurringTransportFailure: recurring,
+      details: { origin: 'transport', terminalEvent: null, upstreamFailure: null },
+      execution: {
+        localHttpStatus: 502, upstreamAttempted: true,
+        transport: {
+          requestBytes: 10, responseBytes: 0, reconnectStarted: true, reconnectRecovered: false,
+          outputEventObserved: false, toolCallObserved: false,
+          attempts: ['unexpected_eof', 'timeout'].map(networkErrorKind => ({
+            result: 'connect_failure', networkErrorKind, elapsedMs: 10000,
+            bodyBytesYielded: 0, bodyFirstYieldMs: null, bodyLastYieldMs: null,
+          })),
+        },
+      },
+    },
+  });
+  inbox.ingestLogs([event('first', false)]);
+  expect(notices[0].title).not.toContain('60 秒');
+  inbox.markAllRead();
+  inbox.ingestLogs([event('first', false), event('second', true)]);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toMatchObject({ count: 2, read: true });
+  expect(notices[0].title).toContain('同一代理配置在 60 秒内');
+  expect(notices[0].requests?.[1].attempts).toContain('传输数据尚未完整接收即结束 → 网络等待超时');
+});
+
 test('transport failures across chats share one notice with every reference and no repeated unread alert', () => {
   let items:any[]=[]; const inbox=createNotificationStore(v=>items=v);const at=Math.ceil(Date.now()/1000);
   const make=(id:string,status='network_error',origin='transport'):Log=>({id,at,account:null,operation:'responses',conversationKey:`thread:${id}`,status,elapsedMs:2,advice:'safe',diagnostic:{appVersion:'1.0.6',upstreamStatus:null,responseType:null,failureStage:'connect',proxySource:'windows_static_configured',details:{origin,terminalEvent:null,upstreamFailure:null}}});

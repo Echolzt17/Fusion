@@ -94,7 +94,7 @@ async fn proxy(status: &str) -> (String, Arc<AtomicUsize>, tokio::task::JoinHand
     });
     (address, count, handle)
 }
-fn with_proxy(current: Arc<Mutex<String>>) -> UpstreamHttp {
+pub(crate) fn with_proxy(current: Arc<Mutex<String>>) -> UpstreamHttp {
     let mut http = UpstreamHttp::new().unwrap();
     http.resolver = Arc::new(move |_| {
         Ok(Route {
@@ -148,11 +148,18 @@ async fn new_requests_follow_changed_proxy_without_moving_existing_requests() {
     let (second, second_hits, second_task) = proxy("200 OK").await;
     let current = Arc::new(Mutex::new(first));
     let http = with_proxy(current.clone());
+    let failures = || http.gateway_request(Method::GET, "https://fixture.invalid/responses");
+    let original = failures().await.unwrap().2.unwrap();
+    assert!(!original.record());
+    assert!(failures().await.unwrap().2.unwrap().record());
+    *original.0.lock().unwrap() = Some(Instant::now() - Duration::from_secs(61));
+    assert!(!original.record());
     let old = http
         .post("http://unresolvable.example.test/oauth/token")
         .await
         .unwrap();
     *current.lock().unwrap() = second;
+    assert!(!failures().await.unwrap().2.unwrap().record());
     let new = http
         .post("http://unresolvable.example.test/responses")
         .await

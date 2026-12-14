@@ -56,7 +56,7 @@ async fn forward(ctx: Context, h: HeaderMap, v: Value, edit: bool, tracking: Req
     };
     drop(v);
     audit.phase("catalog_headers");
-    let response = match audit.send(req, IMAGE_TIMEOUT).await {
+    let response = match audit.send(req, IMAGE_TIMEOUT, &mut false).await {
         Ok(r) => r,
         Err(e) => return audit.network_error(e),
     };

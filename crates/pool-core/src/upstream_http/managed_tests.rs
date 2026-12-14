@@ -201,18 +201,20 @@ async fn pool_override_does_not_change_plain_api_or_loopback_requests() {
 #[tokio::test]
 async fn changing_selection_cannot_move_an_existing_builder_or_its_retry_client() {
     let fixture = Fixture::new(false).await;
-    let (old, _, retry_client, old_lease) = fixture.http.pool_gateway_request(Method::POST, ENDPOINT).await.unwrap();
+    let (old, _, old_failures, old_lease) = fixture.http.pool_gateway_request(Method::POST, ENDPOINT).await.unwrap();
     let first_id = fixture.network.status().unwrap().current_node_id.unwrap();
     let second_id = fixture.network.status().unwrap().nodes.into_iter().find(|node| node.id != first_id).unwrap().id;
     let (old_client, old_request) = old.body("public-fake-body").build_split();
     let old_request = old_request.unwrap();
     let retry_request = old_request.try_clone().unwrap();
     fixture.network.select_node(second_id.clone(), true).await.unwrap();
-    let (new, _, _, new_lease) = fixture.http.pool_gateway_request(Method::POST, ENDPOINT).await.unwrap();
+    let (new, _, new_failures, new_lease) = fixture.http.pool_gateway_request(Method::POST, ENDPOINT).await.unwrap();
+    assert!(!old_failures.unwrap().record());
+    assert!(!new_failures.unwrap().record());
     old_client.execute(old_request).await.unwrap().bytes().await.unwrap();
     // Explicit execution models only the existing proven-pre-dispatch retry;
     // selecting a new node must not mutate that captured retry transport.
-    retry_client.execute(retry_request).await.unwrap().bytes().await.unwrap();
+    old_client.execute(retry_request).await.unwrap().bytes().await.unwrap();
     new.send().await.unwrap().bytes().await.unwrap();
     let identities: Vec<_> = fixture.managed.hits.lock().unwrap().iter().map(|hit| hit.username.clone()).collect();
     assert_eq!(identities, vec![Some(format!("n_{first_id}")), Some(format!("n_{first_id}")), Some(format!("n_{second_id}"))]);

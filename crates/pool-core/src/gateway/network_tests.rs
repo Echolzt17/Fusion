@@ -23,6 +23,42 @@ async fn raw_server(responses: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>, JoinH
 }
 
 #[tokio::test]
+async fn consecutive_pre_header_disconnects_flag_only_the_second_and_do_not_block_followups() {
+    let (_dir, mut accounts) = fixture();
+    add(&accounts, "a");
+    let event = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n";
+    let ok = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{event}", event.len());
+    let (proxy, calls, task) = raw_server(vec![vec![], vec![], ok.into_bytes()]).await;
+    Arc::get_mut(&mut accounts).unwrap().http =
+        crate::upstream_http::with_proxy(Arc::new(std::sync::Mutex::new(proxy)));
+    let context = ctx(accounts.clone(), "http://fixture.invalid".into());
+    let (base, gateway) = serve(router(context.clone())).await;
+    for attempt in 1..=3 {
+        let response = accounts.local_http.post(format!("{base}/v1/responses"))
+            .bearer_auth("test-key")
+            .json(&json!({"input":format!("public task {attempt}"),"stream":false}))
+            .timeout(Duration::from_secs(8)).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), if attempt < 3 { 502 } else { 200 });
+        response.bytes().await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), attempt);
+        let logs = accounts.store.logs().unwrap();
+        assert_eq!(logs.len(), attempt);
+        assert_eq!(logs.iter().filter(|log| log.diagnostic.as_ref().unwrap().recurring_transport_failure)
+            .count(), usize::from(attempt >= 2));
+        for log in logs.iter().filter(|log| log.status != "success") {
+            let diag = log.diagnostic.as_ref().unwrap();
+            assert_eq!(diag.failure_stage, Some(FailureStage::ResponseHeaders));
+            assert!(log.advice.contains("请先核对原任务结果"));
+            let t = diag.execution.as_ref().unwrap().transport.as_ref().unwrap();
+            assert!(t.valid() && !t.reconnect_started);
+            assert_eq!(t.attempts.len(), 1);
+        }
+    }
+    task.await.unwrap();
+    gateway.abort();
+}
+
+#[tokio::test]
 async fn connection_and_response_header_deadlines_remain_distinct_without_replay() {
     let (_dir, accounts) = fixture();
     for connecting in [true, false] {

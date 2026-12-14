@@ -250,7 +250,7 @@ function App() {
   const poolAction = () => retryStart || (!poolOn && connection.mode !== 'recovery_required') ? activate() : openShutdown(retryTarget);
 
   const recentBusiness = scheduling.recentBusinessRequest === undefined ? latestBusinessRequest(logs) : scheduling.recentBusinessRequest ?? undefined;
-  const assignedAccounts = new Set(service.requests?.filter(r => r.operation !== 'models' && r.account && ['authorization', 'proxy', 'headers', 'reading', 'streaming', 'reconnecting', 'finishing', 'cancelling'].includes(r.phase)).map(r => r.account));
+  const assignedAccounts = new Set(service.requests?.filter(r => r.operation !== 'models' && r.account && ['authorization', 'proxy', 'connecting', 'sending', 'headers', 'reading', 'streaming', 'reconnecting', 'finishing', 'cancelling'].includes(r.phase)).map(r => r.account));
   const measured = usage.reduce((s, u) => s + u.measuredRequests, 0);
   const requests = usage.reduce((s, u) => s + u.requests, 0);
   const activeLabel = page === 'accounts' ? (showPool ? '账号控制台' : '账号与来源') : page === 'service' ? '连接与设置' : '请求日志';

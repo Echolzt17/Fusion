@@ -7,6 +7,83 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn large_upload_preserves_length_and_releases_admission_on_resume_or_cancel() {
+    let payload = Bytes::from(serde_json::to_vec(&json!({
+        "input":[{"role":"user","content":[{"type":"input_text","text":"x".repeat(32 * 1024 * 1024)}]}],
+        "stream":true, "store":false, "instructions":""
+    })).unwrap());
+    for cancel in [false, true] {
+        let (_dir, accounts) = fixture();
+        add(&accounts, "a");
+        let entered = CancellationToken::new();
+        let resume = CancellationToken::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (seen, gate, count, expected) = (entered.clone(), resume.clone(), calls.clone(), payload.clone());
+        let endpoint = post(move |headers: HeaderMap, body: Body| {
+            let (seen, gate, expected) = (seen.clone(), gate.clone(), expected.clone());
+            count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(headers["content-length"], expected.len().to_string());
+                assert!(!headers.contains_key("transfer-encoding"));
+                seen.cancel();
+                gate.cancelled().await;
+                let mut received = 0;
+                let mut chunks = body.into_data_stream();
+                while let Some(chunk) = chunks.next().await {
+                    let chunk = chunk.unwrap();
+                    assert!(chunk.as_ref() == &expected[received..received + chunk.len()]);
+                    received += chunk.len();
+                }
+                assert_eq!(received, expected.len());
+                ([("content-type", "text/event-stream")],
+                 "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n")
+            }
+        });
+        let (upstream, server) = serve(Router::new().route("/responses", endpoint)).await;
+        let context = ctx(accounts.clone(), upstream);
+        let (base, gateway) = serve(router(context.clone())).await;
+        let sending = tokio::spawn(accounts.local_http.post(format!("{base}/v1/responses"))
+            .bearer_auth("test-key").header("content-type", "application/json")
+            .body(payload.clone()).timeout(Duration::from_secs(40)).send());
+        tokio::time::timeout(Duration::from_secs(30), entered.cancelled()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let active = context.requests.snapshot();
+        assert_eq!(active[0].phase, "sending");
+        assert_eq!(context.admission.bytes.available_permits(), context.admission.budget - payload.len());
+        assert!(context.scheduler.is_active("a"));
+        if cancel {
+            context.requests.cancel(&active[0].id).await.unwrap();
+        } else {
+            resume.cancel();
+        }
+        let response = sending.await.unwrap().unwrap();
+        assert_eq!(response.status().as_u16(), if cancel { 499 } else { 200 });
+        response.bytes().await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(context.requests.snapshot().is_empty());
+        assert!(!context.scheduler.is_active("a"));
+        assert_eq!(context.admission.bytes.available_permits(), context.admission.budget);
+        assert_eq!(context.admission.slots.available_permits(), 8);
+        let logs = accounts.store.logs().unwrap();
+        assert_eq!(logs.len(), 1);
+        let t = logs[0].diagnostic.as_ref().unwrap().execution.as_ref().unwrap().transport.as_ref().unwrap();
+        assert!(t.valid());
+        assert_eq!(t.attempts.len(), 1);
+        let attempt = &t.attempts[0];
+        assert_eq!(t.request_bytes, Some(payload.len() as u64));
+        if cancel {
+            assert_eq!(attempt.result, "cancelled");
+            assert!((1..payload.len() as u64).contains(&attempt.body_bytes_yielded));
+        } else {
+            assert_eq!(attempt.body_bytes_yielded, payload.len() as u64);
+            assert!(attempt.body_last_yield_ms.unwrap() >= attempt.body_first_yield_ms.unwrap() + 150);
+        }
+        gateway.abort();
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn pre_handler_rejections_have_one_matching_reportable_audit_without_upstream() {
     let (_dir, accounts)=fixture();
     let calls=Arc::new(AtomicUsize::new(0));let count=calls.clone();

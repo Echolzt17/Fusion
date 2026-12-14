@@ -2,12 +2,14 @@
 use crate::{diagnostics::ProxySource, Result};
 use reqwest::{Client, Method, RequestBuilder};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use url::Url;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::with_proxy;
 #[cfg(test)]
 mod managed_tests;
 #[cfg(windows)]
@@ -24,13 +26,25 @@ struct Route {
     source: ProxySource,
 }
 type Resolver = Arc<dyn Fn(&Url) -> Result<Route> + Send + Sync>;
+// Shared only by requests that captured the same proxy configuration. No
+// proxy identifiers, destinations or credentials are added to diagnostics.
+#[derive(Clone, Default)]
+pub(crate) struct RouteFailures(Arc<Mutex<Option<Instant>>>);
+impl RouteFailures {
+    pub(crate) fn record(&self) -> bool {
+        let Ok(mut last) = self.0.lock() else { return false };
+        let now = Instant::now();
+        last.replace(now).is_some_and(|at| now.duration_since(at) <= Duration::from_secs(60))
+    }
+}
+
 pub struct UpstreamHttp {
     local: Client,
-    cached: Mutex<Option<(Route, Client, Client)>>,
+    cached: Mutex<Option<(Route, Client, RouteFailures)>>,
     resolver: Resolver,
     resolving: Arc<Semaphore>,
     managed: Mutex<Option<Arc<crate::network::Network>>>,
-    managed_cached: Mutex<Option<(String, Client, Client)>>,
+    managed_cached: Mutex<Option<(String, Client, RouteFailures)>>,
 }
 impl UpstreamHttp {
     pub fn new() -> Result<Self> {
@@ -72,7 +86,7 @@ impl UpstreamHttp {
     }
     pub(crate) async fn pool_gateway_request(
         &self, method: Method, endpoint: &str,
-    ) -> Result<(RequestBuilder, ProxySource, Client, Option<crate::network::RouteLease>)> {
+    ) -> Result<(RequestBuilder, ProxySource, Option<RouteFailures>, Option<crate::network::RouteLease>)> {
         let url = Url::parse(endpoint).map_err(|_| "上游地址格式错误")?;
         if !matches!(url.scheme(), "http" | "https") { return Err("上游地址协议不受支持".into()); }
         let mut system_lease = None;
@@ -82,39 +96,29 @@ impl UpstreamHttp {
                 let (managed, fallback_lease) = network.acquire_pool().await?;
                 system_lease = fallback_lease;
                 if let Some(route) = managed {
-                    // Capture immutable per-node proxy credentials in BOTH clients.
-                    // No selector is changed beneath a request during its backoff.
+                    // The builder owns this route throughout any connector retry.
                     let mut cached = self.managed_cached.lock().map_err(|_| "专用代理客户端状态不可用")?;
                     if !cached.as_ref().is_some_and(|(key, _, _)| key == &route.cache_key) {
                         let proxy = reqwest::Proxy::all(&route.proxy_url).map_err(|_| INVALID_PROXY)?
                             .basic_auth(&route.username, &route.password);
-                        let client = client_builder().proxy(proxy.clone()).pool_max_idle_per_host(0)
-                            .tcp_keepalive(Duration::from_secs(30)).build().map_err(|_| "代理客户端初始化失败")?;
-                        let retry = client_builder().proxy(proxy).pool_max_idle_per_host(0)
-                            .tcp_keepalive(Duration::from_secs(30)).connect_timeout(Duration::from_secs(10))
-                            .build().map_err(|_| "代理客户端初始化失败")?;
-                        *cached = Some((route.cache_key, client, retry));
+                        *cached = Some((route.cache_key, proxy_client(proxy)?, RouteFailures::default()));
                     }
-                    let (_, client, retry) = cached.as_ref().ok_or("专用代理客户端不可用")?;
-                    return Ok((client.request(method, url), ProxySource::ManagedKernel, retry.clone(), Some(route.lease)));
+                    let (_, client, failures) = cached.as_ref().ok_or("专用代理客户端不可用")?;
+                    return Ok((client.request(method, url), ProxySource::ManagedKernel, Some(failures.clone()), Some(route.lease)));
                 }
             }
         }
-        self.gateway_request(method, endpoint).await.map(|(r, s, retry)| (r, s, retry, system_lease))
+        self.gateway_request(method, endpoint).await.map(|(r, s, failures)| (r, s, failures, system_lease))
     }
-    /// Both clients capture the same resolved route. Only the gateway may use
-    /// the second client after a proven pre-dispatch connector failure.
     pub(crate) async fn gateway_request(
         &self, method: Method, endpoint: &str,
-    ) -> Result<(RequestBuilder, ProxySource, Client)> {
+    ) -> Result<(RequestBuilder, ProxySource, Option<RouteFailures>)> {
         let url = Url::parse(endpoint).map_err(|_| "上游地址格式错误")?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err("上游地址协议不受支持".into());
         }
         if loopback(&url) {
-            let retry = client_builder().connect_timeout(Duration::from_secs(10)).build()
-                .map_err(|_| "网络客户端初始化失败")?;
-            return Ok((self.local.request(method, url), ProxySource::LoopbackDirect, retry));
+            return Ok((self.local.request(method, url), ProxySource::LoopbackDirect, None));
         }
         let resolver = self.resolver.clone();
         let permits = self.resolving.clone();
@@ -140,22 +144,17 @@ impl UpstreamHttp {
             .is_some_and(|(previous, _, _)| previous == &route)
         {
             let proxy = reqwest::Proxy::all(&route.proxy).map_err(|_| INVALID_PROXY)?;
-            let client = client_builder()
-                .proxy(proxy.clone())
-                // Expired proxy keep-alive tunnels must not break a later turn.
-                // Establish a fresh transport, never replay a business request.
-                .pool_max_idle_per_host(0)
-                .tcp_keepalive(Duration::from_secs(30))
-                .build()
-                .map_err(|_| "代理客户端初始化失败")?;
-            let retry = client_builder().proxy(proxy).pool_max_idle_per_host(0)
-                .tcp_keepalive(Duration::from_secs(30)).connect_timeout(Duration::from_secs(10))
-                .build().map_err(|_| "代理客户端初始化失败")?;
-            *cached = Some((route.clone(), client, retry));
+            *cached = Some((route.clone(), proxy_client(proxy)?, RouteFailures::default()));
         }
-        let (_, client, retry) = cached.as_ref().ok_or("代理客户端不可用")?;
-        Ok((client.request(method, url), route.source, retry.clone()))
+        let (_, client, failures) = cached.as_ref().ok_or("代理客户端不可用")?;
+        Ok((client.request(method, url), route.source, Some(failures.clone())))
     }
+}
+fn proxy_client(proxy: reqwest::Proxy) -> Result<Client> {
+    // Both attempts use a fresh connection with the same 20s timeout.
+    client_builder().proxy(proxy).pool_max_idle_per_host(0)
+        .tcp_keepalive(Duration::from_secs(30))
+        .build().map_err(|_| "代理客户端初始化失败".into())
 }
 fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()

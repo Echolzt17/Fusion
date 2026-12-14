@@ -1,6 +1,6 @@
 [package]
 name = "pool-core"
-version = "1.0.26"
+version = "1.0.27"
 edition = "2021"
 
 [dependencies]
@@ -34,3 +34,6 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

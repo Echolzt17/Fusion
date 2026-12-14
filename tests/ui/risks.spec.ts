@@ -751,6 +751,46 @@ test('network diagnostics distinguish transport failures and leave old causes un
   await expect(records.nth(2)).not.toContainText('响应流提前结束，未收到完成事件');
 });
 
+test('upload and retry phases and two distinct connection failures are visible', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.service.requests = ['connecting', 'sending', 'reconnecting', 'headers'].map(phase => ({
+      id: phase, phase, account: 'fixture-a', operation: 'responses', elapsedMs: 12500, idleMs: 300,
+    }));
+    s.logs = [{
+      id: 'two-attempts', status: 'upstream_header_timeout', at: 1, account: 'fixture-a',
+      operation: 'responses', elapsedMs: 27000, advice: '业务请求尚未发送。连接恢复后可重新提交本次请求',
+      diagnostic: {
+        appVersion: '1.0.26', proxySource: 'windows_static_configured', failureStage: 'connect',
+        networkErrorKind: 'timeout', recurringTransportFailure: true,
+        execution: { localHttpStatus: 502, upstreamAttempted: true, transport: {
+          requestBytes: 100, responseBytes: 0, reconnectStarted: true, reconnectRecovered: false,
+          outputEventObserved: false, toolCallObserved: false,
+          attempts: ['unexpected_eof', 'timeout'].map((networkErrorKind, i) => ({
+            networkErrorKind, result: 'connect_failure', elapsedMs: i === 0 ? 12185 : 10014,
+            bodyFirstYieldMs: null, bodyLastYieldMs: null, bodyBytesYielded: 0,
+          })),
+        } },
+      },
+    }];
+  });
+  await page.getByRole('button', { name: '连接与设置', exact: true }).click();
+  const panel = page.getByRole('region', { name: '当前请求', exact: true });
+  for (const text of ['正在建立上游连接', '正在发送请求数据', '正在重新连接', '等待上游响应头']) {
+    await expect(panel).toContainText(text);
+  }
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  const log = page.locator('.log').first();
+  await expect(log.locator('.badge')).toHaveText('建立上游连接超时');
+  await log.getByText('诊断详情', { exact: true }).click();
+  await expect(log).toContainText('同一代理配置在 60 秒内有多次请求失败');
+  await expect(log).toContainText('已尝试建连，业务请求尚未发送');
+  await log.getByText(/传输过程 · 2 次尝试/).click();
+  await expect(log.locator('ol li').nth(0)).toContainText('12185 ms · 传输数据尚未完整接收即结束');
+  await expect(log.locator('ol li').nth(1)).toContainText('10014 ms · 网络等待超时');
+});
+
 
 test('completed close can immediately start again with one click', async ({page})=>{
   await fixture(page);

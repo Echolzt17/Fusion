@@ -6,16 +6,18 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.26 · Windows 10 / 11 x64**
+**当前版本：1.0.27 · Windows 10 / 11 x64**
 
-[下载 v1.0.26 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.26/Fusion_1.0.26_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.26) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.27 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.27/Fusion_1.0.27_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.27) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.26 的改进
+## v1.0.27 的改进
 
-- 修复 Codex 商店包内核可读、直接执行受 Windows 限制时，Fusion 无法读取内核版本的问题。
-- 适配新版 Codex 内核在启动时查询工作区的行为，修复隔离登录识别检查超时。
+- Codex 连接遇到短暂故障时，确认请求尚未发出才重连一次。重连等待上限从 10 秒延长到 20 秒。
+- 32 MiB 及以上的对话请求分段交付。上传仍在推进时，发送和等待响应头的总时间可从 180 秒延至最多 300 秒。
+- 修复等待重连时取消请求可能留下轮次占用的问题。执行结果不明的请求仍保留保护，避免重复执行。
+- 请求日志区分建连、发送和等待响应头，显示每次尝试的耗时与错误。同一代理配置在 60 秒内多次失败时会合并提醒。
 
 ## Fusion 能做什么？
 

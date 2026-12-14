@@ -345,14 +345,14 @@ async fn request(
 ) -> std::result::Result<reqwest::RequestBuilder, NetworkFailure> {
     audit.phase("catalog_proxy");
     let endpoint = format!("{}{path}", audit.ctx.upstream);
-    let (builder, source, retry_client, route_lease) = tokio::select! {
+    let (builder, source, route_failures, route_lease) = tokio::select! {
         _ = audit.ctx.cancel.cancelled() => return Err(NetworkFailure { code: "service_stopped", stage: FailureStage::ServiceStopped, kind: None, message: "服务已停止，未发送上游请求".into() }),
         result = audit.ctx.accounts.http.pool_gateway_request(method, &endpoint) => result.map_err(|message| NetworkFailure {
             code: "proxy_configuration", stage: FailureStage::ProxyResolution, kind: None, message,
         })?,
     };
     audit.diagnostic.proxy_source = source;
-    audit.retry_client = Some(retry_client);
+    audit.route_failures = route_failures;
     audit.route_lease = route_lease;
     let mut r = builder
         .bearer_auth(t)
@@ -384,7 +384,7 @@ async fn send(ctx: &Context, r: reqwest::RequestBuilder) -> std::result::Result<
 }
 #[cfg(test)]
 async fn send_timeout(ctx: &Context, r: reqwest::RequestBuilder, timeout: Duration) -> std::result::Result<reqwest::Response, NetworkFailure> {
-    transport::send_observed(ctx, r, None, timeout, Default::default(), None).await
+    transport::send_observed(ctx, r, timeout, Default::default(), None, "responses", &mut false).await
 }
 fn transient_connect_failure(error: &reqwest::Error) -> bool {
     error.is_connect() && matches!(NetworkErrorKind::classify(error),
@@ -499,7 +499,7 @@ struct Audit {
     excluded_accounts: Vec<String>,
     usage: Option<crate::usage::TokenUsage>,
     transport: transport::Telemetry,
-    retry_client: Option<reqwest::Client>,
+    route_failures: Option<crate::upstream_http::RouteFailures>,
     route_lease: Option<crate::network::RouteLease>,
     diagnostic: RequestDiagnostic,
     phase_name: &'static str,
@@ -510,6 +510,7 @@ struct Audit {
 impl Audit {
     fn new(ctx: Context, op: &str) -> Self {
         let diagnostic = RequestDiagnostic {
+            recurring_transport_failure: false,
             selection: None,
             routing: None,
             details: None,
@@ -540,7 +541,7 @@ impl Audit {
             excluded_accounts: Vec::new(),
             usage: None,
             transport: Default::default(),
-            retry_client: None,
+            route_failures: None,
             route_lease: None,
             diagnostic,
             phase_name: "initial",
@@ -549,8 +550,8 @@ impl Audit {
             read_at: None,
         }
     }
-    async fn send(&mut self, r: reqwest::RequestBuilder, timeout: Duration) -> std::result::Result<reqwest::Response, NetworkFailure> {
-        transport::send_observed(&self.ctx, r, self.retry_client.clone(), timeout, self.transport.clone(), self.tracking.clone()).await
+    async fn send(&mut self, r: reqwest::RequestBuilder, timeout: Duration, dispatched: &mut bool) -> std::result::Result<reqwest::Response, NetworkFailure> {
+        transport::send_observed(&self.ctx, r, timeout, self.transport.clone(), self.tracking.clone(), &self.operation, dispatched).await
     }
     fn observe_events(&mut self, obs: &Observer) {
         let mut t = self.transport.lock().unwrap();
@@ -618,9 +619,29 @@ impl Audit {
         }
         failure(status, &self.id, code, msg)
     }
-    fn network_error(&mut self, e: NetworkFailure) -> Response {
+    fn network_error(&mut self, mut e: NetworkFailure) -> Response {
         self.diagnostic.failure_stage = Some(e.stage);
         self.diagnostic.network_error_kind = e.kind;
+        if self.operation != "models" {
+            let interrupted = e.stage == FailureStage::ResponseHeaders && matches!(e.kind,
+                Some(NetworkErrorKind::UnexpectedEof | NetworkErrorKind::ConnectionReset |
+                     NetworkErrorKind::ConnectionAborted | NetworkErrorKind::ConnectionClosed));
+            if e.stage == FailureStage::Connect || interrupted {
+                self.diagnostic.recurring_transport_failure =
+                    self.route_failures.as_ref().is_some_and(|route| route.record());
+            }
+            if e.stage == FailureStage::Connect {
+                use crate::diagnostics::RoutingDecision;
+                e.message.push_str(if matches!(self.diagnostic.routing,
+                    Some(RoutingDecision::BoundTurn | RoutingDecision::ToolContinuation)) {
+                    "。请核对原任务后在原账号继续本轮"
+                } else {
+                    "。连接恢复后可重新提交本次请求"
+                });
+            } else if e.stage == FailureStage::ResponseHeaders {
+                e.message.push_str("。请先核对原任务结果");
+            }
+        }
         self.error(
             if e.code == "service_stopped" {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -728,6 +749,28 @@ struct ReplayReservation {
     ctx: Context,
     claim: crate::storage::replay_guard::NativeReplayClaim,
     dispatched: bool,
+}
+// The active turn lock outlives this guard. Only a turn newly reserved by
+// this dispatch may be removed, including when its backoff future is dropped.
+struct PendingTurn<'a> {
+    store: &'a crate::storage::Store,
+    reserved: Option<(&'a str, &'a str)>,
+    dispatched: &'a mut bool,
+}
+impl PendingTurn<'_> {
+    fn release(&mut self) -> Result<()> {
+        if let Some((key, account)) = self.reserved.take() {
+            self.store.release_refused_turn(key, account)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for PendingTurn<'_> {
+    fn drop(&mut self) {
+        if !*self.dispatched {
+            let _ = self.release();
+        }
+    }
 }
 impl Drop for ReplayReservation {
     fn drop(&mut self) {
@@ -1160,7 +1203,7 @@ async fn catalog_inner(a: &mut Audit, h: &HeaderMap, version: Option<String>) ->
         Err(e) => return a.network_error(e),
     };
     a.phase("catalog_headers");
-    let r = match a.send(r, Duration::from_secs(180)).await {
+    let r = match a.send(r, Duration::from_secs(180), &mut false).await {
         Ok(r) => r,
         Err(e) => return a.network_error(e),
     };
@@ -1227,8 +1270,9 @@ async fn compact(State(ctx): State<Context>, mut h: HeaderMap, tracking: Request
     };
     drop(v);
     a.phase("catalog_headers");
-    if let Some(claim) = replay.as_mut() { claim.dispatched = true; }
-    let r = match a.send(r, Duration::from_secs(180)).await {
+    let mut dispatched = false;
+    let dispatched = replay.as_mut().map_or(&mut dispatched, |claim| &mut claim.dispatched);
+    let r = match a.send(r, Duration::from_secs(180), dispatched).await {
         Ok(r) => r,
         Err(e) => return a.network_error(e),
     };
@@ -1465,34 +1509,28 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             }
         }
         a.phase("catalog_headers");
-        if let Some(claim) = replay.as_mut() { claim.dispatched = true; }
-        let mut r = match a.send(r, Duration::from_secs(180)).await {
-            Ok(r) => r,
-            Err(e) => {
-                if e.stage == FailureStage::Connect {
-                    if let Some(turn) = reserved_turn {
-                        if let Err(e) = a.ctx.accounts.store.release_refused_turn(&turn.key, &lease.account.id) {
-                            return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
-                        }
-                    }
-                    if let Some(claim) = replay.as_mut() { claim.dispatched = false; }
-                }
-                return a.network_error(e);
-            }
+        let store = a.ctx.accounts.store.clone();
+        let mut dispatched = false;
+        let mut pending = PendingTurn {
+            store: &store,
+            reserved: reserved_turn.map(|turn| (turn.key.as_str(), lease.account.id.as_str())),
+            dispatched: replay.as_mut().map_or(&mut dispatched, |claim| &mut claim.dispatched),
         };
-        // HTTP 429 is an explicit refusal before output. Unlike a broken
-        // connection, 5xx or failed SSE, it cannot have executed model tools.
-        if r.status() == StatusCode::TOO_MANY_REQUESTS {
-            if let Some(turn) = reserved_turn {
-                if let Err(e) = a.ctx.accounts.store.release_refused_turn(&turn.key, &lease.account.id) {
-                    return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
-                }
-            }
-            // The server explicitly refused this attempt. Cancellation while
-            // authorizing/queuing a backup must not retain an ambiguous-send
-            // claim. A subsequent dispatch sets it again before sending.
-            if let Some(claim) = replay.as_mut() { claim.dispatched = false; }
+        let result = a.send(r, Duration::from_secs(180), pending.dispatched).await;
+        if result.as_ref().is_ok_and(|r| r.status() == StatusCode::TOO_MANY_REQUESTS) {
+            // Explicit refusal, before output. The next dispatch re-arms the guard.
+            *pending.dispatched = false;
         }
+        if !*pending.dispatched {
+            if let Err(e) = pending.release() {
+                return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+            }
+        }
+        drop(pending);
+        let mut r = match result {
+            Ok(r) => r,
+            Err(e) => return a.network_error(e),
+        };
         if r.status() != StatusCode::TOO_MANY_REQUESTS || !portable_attempt {
             break r;
         }
@@ -1511,7 +1549,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         t = next.1;
         // The report format describes one upstream send and its optional
         // connector retry. Use the new account's transport and request size.
-        *a.transport.lock().unwrap() = Default::default();
+        a.transport = Default::default();
     };
     drop(v);
     a.received(&r);

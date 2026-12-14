@@ -10,7 +10,8 @@ export type ActiveRequest = {
 const phases: Record<string, string> = {
   uploading: '接收请求', ingress_queue: '等待空闲名额', queued: '等待空闲名额', authorization: '准备授权', proxy: '准备连接',
   cooldown: '等待账号短期冷却结束，尚未发送（最多 60 秒）',
-  headers: '等待上游响应', reading: '接收数据', streaming: '接收事件流',
+  connecting: '正在建立上游连接', sending: '正在发送请求数据',
+  headers: '等待上游响应头', reading: '接收数据', streaming: '接收事件流',
   reconnecting: '连接暂不稳定，正在重新连接', finishing: '完成收尾', cancelling: '正在取消',
 };
 const operations: Record<string, string> = {

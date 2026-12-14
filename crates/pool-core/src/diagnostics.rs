@@ -173,6 +173,9 @@ pub enum ProxySource {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestDiagnostic {
+    /// Local hint only. The report protocol contains no route correlation data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recurring_transport_failure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::scheduler::SelectionReason>,
     /// Closed local routing category only. Never stores input, identifiers or
