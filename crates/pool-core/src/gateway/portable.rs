@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A new local user turn may carry its complete, readable history to another
 /// subscription. Server-side references, compaction and unfinished tools cannot.
@@ -30,7 +30,8 @@ fn project_checked(v: &Value) -> std::result::Result<Value, BlockReason> {
 }
 
 pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
-    if ["previous_response_id", "conversation"].iter().any(|k| !v[*k].is_null()) {
+    if ["previous_response_id", "conversation", "conversation_id"].iter().any(|k| !v[*k].is_null())
+        || continuity::has_account_reference(&HeaderMap::new(), v) {
         return Err(BlockReason::ServerReference);
     }
     if v["input"].is_string() { return Ok(()); }
@@ -38,19 +39,48 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
     let latest = input.iter().rev().find(|item| !matches!(item["type"].as_str(),
         Some("additional_tools" | "configuration_update")))
         .ok_or(BlockReason::MissingHistory)?;
-    if latest["role"] != "user" {
+    let tool_result = matches!(latest["type"].as_str(), Some("function_call_output" | "custom_tool_call_output"));
+    if latest["role"] != "user" && !tool_result {
         return Err(BlockReason::NotNewUserTurn);
     }
+    if !input.iter().any(|item| item["role"] == "user") {
+        return Err(BlockReason::MissingHistory);
+    }
+    if v.as_object().is_some_and(|fields| fields.iter().any(|(key, value)|
+        !matches!(key.as_str(), "input" | "tools" | "text" | "response_format" | "client_metadata") &&
+        (private_field(key) && !value.is_null() || contains_private_field(value)))) {
+        return Err(BlockReason::ServerReference);
+    }
     let mut calls = HashMap::new();
-    for item in input {
+    let mut seen = HashSet::new();
+    let notifications = exec_notifications(input);
+    for (index, item) in input.iter().enumerate() {
         let kind = item["type"].as_str().unwrap_or("message");
         if !item["encrypted_content"].is_null()
                 && (kind != "reasoning" || !item["encrypted_content"].is_string())
             || !item["encrypted_function_args"].is_null() {
             return Err(BlockReason::EncryptedHistory);
         }
+        if item.as_object().is_some_and(|fields| fields.iter().any(|(key, value)|
+            !matches!(key.as_str(), "encrypted_content" | "encrypted_function_args")
+                && (kind != "additional_tools" || key != "tools")
+                && (private_field(key) && !value.is_null() || contains_private_field(value)))) {
+            return Err(BlockReason::EncryptedHistory);
+        }
         match kind {
-            "reasoning" => continue,
+            "reasoning" => {
+                if item.as_object().is_none_or(|object| object.keys().any(|k|
+                    !matches!(k.as_str(), "type" | "id" | "content" | "summary" | "encrypted_content" | "status"
+                        | "internal_chat_message_metadata_passthrough")))
+                    || !["content", "summary"].iter().all(|key| item[*key].is_null()
+                        || item[*key].as_array().is_some_and(|parts| parts.iter().all(|part|
+                            part.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "type" | "text")))
+                            && matches!(part["type"].as_str(), Some("summary_text" | "reasoning_text" | "text"))
+                            && part["text"].is_string()))) {
+                    return Err(BlockReason::EncryptedHistory);
+                }
+                continue;
+            }
             "configuration_update" => {
                 // Native durable reasoning-effort control is interpreted at
                 // this position in history. It is not a user turn or an opaque
@@ -98,7 +128,7 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
             "function_call" | "custom_tool_call" => {
                 let id = item["call_id"].as_str().filter(|s| !s.is_empty())
                     .ok_or(BlockReason::IncompleteTools)?;
-                if calls.insert(id, kind).is_some()
+                if !seen.insert(id) || calls.insert(id, kind).is_some()
                     || item["name"].as_str().is_none()
                     || if kind == "function_call" { item["arguments"].as_str().is_none() }
                        else { item["input"].as_str().is_none() } {
@@ -114,7 +144,7 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
                 // explicitly named external tool results without call_id.
                 // Keep both routing fields and the full readable result;
                 // unnamed orphan outputs still require a matching call.
-                if !named_external {
+                if !named_external && !notifications.contains(&index) {
                     let id = item["call_id"].as_str().ok_or(BlockReason::IncompleteTools)?;
                     if calls.remove(id) != Some(expected) {
                         return Err(BlockReason::IncompleteTools);
@@ -131,6 +161,51 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
     Ok(())
 }
 
+fn private_field(key: &str) -> bool {
+    matches!(key, "encrypted_content" | "encrypted_function_args" | "previous_response_id"
+        | "conversation_id" | "file_id" | "generation_id" | "x-codex-turn-state" | "parent_response_id")
+}
+
+fn contains_private_field(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(contains_private_field),
+        Value::Object(fields) => fields.iter().any(|(key, value)|
+            private_field(key) && !value.is_null() || contains_private_field(value)),
+        _ => false,
+    }
+}
+
+/// Codex exec can emit a late terminal notification after its ordinary result.
+fn exec_notifications(input: &[Value]) -> HashSet<usize> {
+    let mut exec = HashSet::new();
+    let mut completed = HashSet::new();
+    let mut notifications = HashSet::new();
+    let mut result_ids = HashSet::new();
+    for (index, item) in input.iter().enumerate() {
+        let Some(id) = item["call_id"].as_str() else { continue };
+        match item["type"].as_str() {
+            Some("custom_tool_call") if item["name"] == "exec" => { exec.insert(id); }
+            Some("custom_tool_call_output") if exec.contains(id) => {
+                let unique = item["id"].as_str().is_some_and(|id| result_ids.insert(id));
+                if !completed.insert(id) && unique && item["name"] == "exec"
+                    && item["output"].as_array().is_some_and(|parts| !parts.is_empty() &&
+                        parts.iter().all(|part| part["type"] == "input_text" && part["text"].is_string())) {
+                    notifications.insert(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    notifications
+}
+
+pub(super) fn is_tool_step(v: &Value) -> bool {
+    v["input"].as_array().and_then(|input| input.iter().rev().find(|item|
+        !matches!(item["type"].as_str(), Some("additional_tools" | "configuration_update"))))
+        .is_some_and(|item| matches!(item["type"].as_str(),
+            Some("function_call_output" | "custom_tool_call_output")))
+}
+
 /// Apply only after checking both the input structure and local ownership.
 pub(super) fn apply_projection(v: &mut Value) {
     if let Some(text) = v["input"].as_str() {
@@ -140,7 +215,12 @@ pub(super) fn apply_projection(v: &mut Value) {
     if let Some(input) = v["input"].as_array_mut() {
         input.retain_mut(|item| {
             match item["type"].as_str() {
-                Some("reasoning") => return false,
+                Some("reasoning") => {
+                    // Keep readable reasoning summaries if present.
+                    let readable = ["content", "summary"].iter().any(|k|
+                        item[*k].as_array().is_some_and(|parts| !parts.is_empty()));
+                    if !readable { return false; }
+                }
                 Some("configuration_update" | "additional_tools") => return true,
                 _ => {}
             }
@@ -178,17 +258,20 @@ pub(super) fn sanitize_rolled_history(ctx: &Context, h: &mut HeaderMap, v: &mut 
             return Ok(());
         }
     }
-    let rolled = keys.iter().any(|key| ctx.accounts.store.get(&format!("portable-chat/v1/{key}"))
-        .is_ok_and(|stored| stored.as_deref() == Some(account.as_str())));
-    if !rolled { return Ok(()); }
-    h.remove("x-codex-turn-state");
+    if !has_rolled(ctx, &keys, &account) { return Ok(()); }
+    detach_turn_state(h, v);
     let Some(input) = v["input"].as_array_mut() else { return Ok(()); };
     let mut keep = Vec::with_capacity(input.len());
     for mut item in std::mem::take(input) {
         if item["type"] == "reasoning" {
             if let Some(encrypted) = item["encrypted_content"].as_str() {
                 let owner = ctx.accounts.store.binding(&binding_key("opaque", encrypted))?;
-                if owner.as_deref().is_some_and(|owner| owner != account) { continue; }
+                if owner.as_deref().is_some_and(|owner| owner != account) {
+                    if !["content", "summary"].iter().any(|k|
+                        item[*k].as_array().is_some_and(|parts| !parts.is_empty())) { continue; }
+                    item.as_object_mut().unwrap().remove("encrypted_content");
+                    item.as_object_mut().unwrap().remove("id");
+                }
             }
         }
         if matches!(item["type"].as_str().unwrap_or("message"),
@@ -199,6 +282,31 @@ pub(super) fn sanitize_rolled_history(ctx: &Context, h: &mut HeaderMap, v: &mut 
     }
     *input = keep;
     Ok(())
+}
+
+pub(super) fn has_rolled(ctx: &Context, keys: &[String], account: &str) -> bool {
+    keys.iter().any(|key| ctx.accounts.store.get(&format!("portable-chat/v1/{key}"))
+        .is_ok_and(|stored| stored.as_deref() == Some(account)))
+}
+
+pub(super) fn detach_turn_state(headers: &mut HeaderMap, body: &mut Value) {
+    headers.remove("x-codex-turn-state");
+    fn clean(raw: &str) -> Option<String> {
+        let mut value: serde_json::Map<String, Value> = serde_json::from_str(raw).ok()?;
+        value.remove("parent_response_id");
+        value.remove("x-codex-turn-state");
+        serde_json::to_string(&value).ok()
+    }
+    if let Some(metadata) = headers.get("x-codex-turn-metadata").and_then(|v| v.to_str().ok()).and_then(clean) {
+        if let Ok(metadata) = metadata.parse() { headers.insert("x-codex-turn-metadata", metadata); }
+    }
+    if let Some(metadata) = body["client_metadata"].as_object_mut() {
+        metadata.remove("parent_response_id");
+        metadata.remove("x-codex-turn-state");
+        if let Some(cleaned) = metadata.get("x-codex-turn-metadata").and_then(Value::as_str).and_then(clean) {
+            metadata.insert("x-codex-turn-metadata".into(), Value::String(cleaned));
+        }
+    }
 }
 
 pub(super) fn chat_preference(ctx: &Context, h: &HeaderMap, v: &Value) -> Result<(Vec<String>, Option<String>)> {
@@ -316,7 +424,7 @@ mod tests {
             (json!({"input":[{"role":"user","content":"task"},
                 {"type":"reasoning","encrypted_content":"PUBLIC_FAKE_CURRENT_REASONING"}]}), BlockReason::NotNewUserTurn),
             (json!({"input":[{"role":"user","content":[{"type":"input_file","file_id":"public-file"}]}]}),
-                BlockReason::UnsupportedContent),
+                BlockReason::ServerReference),
             (json!({"input":[{"type":"function_call","call_id":"run","name":"run","arguments":"{}"},
                 {"role":"user","content":"next task"}]}), BlockReason::IncompleteTools),
             (json!({"input":[{"role":"user","content":"task"},
@@ -348,7 +456,7 @@ mod tests {
             {"type":"function_call","call_id":"read","name":"read","arguments":"{}"},
             {"type":"function_call_output","call_id":"read","output":"already read"},control
         ]});
-        assert!(project(&continuation).is_none(), "a tool continuation is still the same hard-bound turn");
+        assert_eq!(project(&continuation).unwrap(), continuation);
         assert!(project(&json!({"input":[{"role":"user","content":"task"},
             {"type":"configuration_update","reasoning":{"effort":"high","unknown_state":"opaque"}}]})).is_none());
     }

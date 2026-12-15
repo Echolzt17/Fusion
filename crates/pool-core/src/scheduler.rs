@@ -103,53 +103,56 @@ impl Drop for Lease {
 pub fn binding_key(kind: &str, raw: &str) -> String {
     format!("{kind}:{:x}", Sha256::digest(raw.as_bytes()))
 }
-fn fresh_quota(a: &Account) -> Option<&serde_json::Value> {
-    let q = a.quota.as_ref()?;
-    let age = now().checked_sub(q["updatedAt"].as_i64()?)?;
-    (a.quota_error.is_none() && (0..=crate::account::QUOTA_REFRESH_INTERVAL_SECS).contains(&age))
-        .then_some(q)
+fn fresh(at: Option<i64>, now: i64) -> bool {
+    at.and_then(|at| now.checked_sub(at))
+        .is_some_and(|age| (0..=crate::account::QUOTA_REFRESH_INTERVAL_SECS).contains(&age))
 }
-pub fn remaining(a: &Account) -> Option<f64> {
-    let q = fresh_quota(a)?;
-    ["primary_window", "secondary_window"]
-        .iter()
-        .filter_map(|key| {
+
+fn windows(a: &Account, now: i64) -> impl Iterator<Item = &serde_json::Value> {
+    a.quota.iter().flat_map(move |q| {
+        ["primary_window", "secondary_window"].into_iter().filter_map(move |key| {
             let w = &q["rateLimit"][key];
-            if w["reset_at"].as_i64().is_some_and(|t| t <= now()) {
-                return None;
-            }
-            w["used_percent"]
-                .as_f64()
-                .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
-                .map(|n| 100.0 - n)
+            let is_fresh = match w["fusionObservedAt"].as_i64() {
+                Some(at) => fresh(Some(at), now),
+                None => a.quota_error.is_none() && fresh(q["updatedAt"].as_i64(), now),
+            };
+            (is_fresh && w["reset_at"].as_i64().is_none_or(|reset| reset > now)).then_some(w)
         })
-        .min_by(f64::total_cmp)
+    })
 }
+
+pub fn remaining(a: &Account) -> Option<f64> {
+    windows(a, now()).filter_map(|w| {
+        w["used_percent"].as_f64().filter(|used| (0.0..=100.0).contains(used)).map(|used| 100.0 - used)
+    }).min_by(f64::total_cmp)
+}
+
+pub(crate) fn quota_recovery(a: &Account, now: i64) -> Option<i64> {
+    windows(a, now).filter(|w| w["used_percent"].as_f64() == Some(100.0))
+        .filter_map(|w| w["reset_at"].as_i64())
+        .chain((a.cooldown_until > now).then_some(a.cooldown_until)).max()
+}
+
 fn quota_blocked(a: &Account) -> bool {
-    let Some(q) = fresh_quota(a) else {
-        return false;
-    };
+    let now = now();
+    if windows(a, now).any(|window| window["used_percent"].as_f64() == Some(100.0)) {
+        return true;
+    }
+    let Some(q) = a.quota.as_ref().filter(|q|
+        a.quota_error.is_none() && fresh(q["updatedAt"].as_i64(), now)) else { return false };
     let r = &q["rateLimit"];
     if r["allowed"].as_bool() != Some(false) && r["limit_reached"].as_bool() != Some(true) {
         return false;
     }
-    // An elapsed reset makes the old denial inconclusive, never a permanent ban.
-    let exhausted: Vec<_> = ["primary_window", "secondary_window"]
-        .iter()
-        .map(|k| &r[k])
-        .filter(|w| w["used_percent"].as_f64().is_some_and(|n| n >= 100.0))
-        .collect();
-    if !exhausted.is_empty() {
-        return exhausted
-            .iter()
-            .any(|w| w["reset_at"].as_i64().is_none_or(|t| t > now()));
+    // Ignore elapsed windows and flags superseded by actual usage observations.
+    let observed_windows: Vec<_> = ["primary_window", "secondary_window"].iter()
+        .map(|key| &r[*key]).filter(|w| w.is_object()).collect();
+    if observed_windows.iter().any(|w| w["used_percent"].as_f64() == Some(100.0)) {
+        return false;
     }
-    let resets: Vec<_> = ["primary_window", "secondary_window"]
-        .iter()
-        .filter_map(|k| r[k]["reset_at"].as_i64())
-        .collect();
-    resets.is_empty() || resets.iter().all(|t| *t > now())
+    observed_windows.iter().all(|w| w["reset_at"].as_i64().is_none_or(|t| t > now))
 }
+
 fn eligible(a: &Account, state: &State, _pinned: bool) -> bool {
     !state.removing.contains(&a.id)
         && a.state == "ready"

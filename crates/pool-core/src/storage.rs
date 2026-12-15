@@ -192,6 +192,17 @@ impl Store {
         expected: &str,
         account: &str,
     ) -> Result<()> {
+        self.switch_task_bindings(keys, expected, account, None)
+    }
+
+    /// Publish the next task account only once its step has completed.
+    pub(crate) fn switch_task_bindings(
+        &self,
+        keys: &[String],
+        expected: &str,
+        account: &str,
+        turn: Option<&str>,
+    ) -> Result<()> {
         let valid_chat_key = |key: &str| {
             key.strip_prefix("thread:")
                 .or_else(|| key.strip_prefix("session:"))
@@ -205,7 +216,10 @@ impl Store {
         }
         let mut db = self.db.lock().map_err(|_| "数据库锁异常")?;
         let tx = db.transaction().map_err(|_| "切换聊天账号事务失败")?;
-        for key in keys {
+        if turn.is_some_and(|key| !key.starts_with("turn:")) {
+            return Err("任务轮次标识无效".into());
+        }
+        for key in keys.iter().map(String::as_str).chain(turn) {
             use rusqlite::OptionalExtension;
             let retired: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?1)",
@@ -226,15 +240,17 @@ impl Store {
                 _ => return Err("聊天账号偏好已变化；本次请求未发送，请重试".into()),
             }
         }
-        for key in keys {
+        for key in keys.iter().map(String::as_str).chain(turn) {
             tx.execute(
                 "UPDATE bindings SET account=?1,expires=?2 WHERE key=?3",
                 params![account, crate::now() + 30 * 86400, key],
             ).map_err(|_| "保存聊天账号偏好失败")?;
-            tx.execute(
-                "INSERT INTO kv VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![format!("portable-chat/v1/{key}"), account],
-            ).map_err(|_| "保存聊天可移植状态失败")?;
+            if Some(key) != turn {
+                tx.execute(
+                    "INSERT INTO kv VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![format!("portable-chat/v1/{key}"), account],
+                ).map_err(|_| "保存聊天可移植状态失败")?;
+            }
         }
         tx.commit().map_err(|_| "切换聊天账号事务失败".into())
     }

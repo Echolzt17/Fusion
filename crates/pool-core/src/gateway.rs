@@ -1,4 +1,4 @@
-use crate::diagnostics::{FailureStage, NetworkErrorKind, RequestDiagnostic, ResponseType};
+use crate::diagnostics::{AccountRollover, FailureStage, NetworkErrorKind, RequestDiagnostic, ResponseType, RolloverReason};
 use crate::{
     account::Accounts,
     scheduler::{binding_key, Lease, QueuePhase, Scheduler},
@@ -31,6 +31,9 @@ mod runtime;
 type RequestTracking = Option<axum::Extension<runtime::RequestHandle>>;
 pub(crate) mod continuity;
 mod portable;
+mod checkpoint;
+mod response_admission;
+mod business_quota;
 mod replay_guard;
 #[cfg(test)]
 mod image_tests;
@@ -73,6 +76,7 @@ struct Context {
     upstream: String,
     cancel: CancellationToken,
     dispatching_turns: Arc<std::sync::Mutex<HashSet<String>>>,
+    checkpoints: Arc<std::sync::Mutex<checkpoint::Checkpoints>>,
 }
 struct Running {
     context: Context,
@@ -157,6 +161,7 @@ impl Gateway {
             upstream,
             cancel: cancel.clone(),
             dispatching_turns: Default::default(),
+            checkpoints: Default::default(),
         };
         let router = router(ctx.clone());
         let stop = draining.clone();
@@ -506,6 +511,7 @@ struct Audit {
     phase_at: Instant,
     upstream_at: Option<Instant>,
     read_at: Option<Instant>,
+    rollover_at: Option<Instant>,
 }
 impl Audit {
     fn new(ctx: Context, op: &str) -> Self {
@@ -513,6 +519,7 @@ impl Audit {
             recurring_transport_failure: false,
             selection: None,
             routing: None,
+            rollover: None,
             details: None,
             execution: Some(fusion_report_protocol::Execution { active_requests: Some(ctx.requests.snapshot().len() as u32), ..Default::default() }),
             app_version: env!("CARGO_PKG_VERSION").into(),
@@ -548,6 +555,7 @@ impl Audit {
             phase_at: Instant::now(),
             upstream_at: None,
             read_at: None,
+            rollover_at: None,
         }
     }
     async fn send(&mut self, r: reqwest::RequestBuilder, timeout: Duration, dispatched: &mut bool) -> std::result::Result<reqwest::Response, NetworkFailure> {
@@ -672,6 +680,17 @@ impl Audit {
         self.diagnostic.network_error_kind = Some(kind);
         self.advice = format!("上游响应中断（{}）；执行状态无法确认，未自动重放", kind.description());
     }
+    fn rollover(&mut self, from: &str, to: &str, reason: RolloverReason, tries: usize) {
+        self.rollover_at.get_or_insert_with(Instant::now);
+        self.diagnostic.rollover = Some(AccountRollover {
+            from_account: from.to_owned(),
+            to_account: to.to_owned(),
+            reason,
+            attempts: tries,
+            elapsed_ms: 0,
+            completed: false,
+        });
+    }
     fn success(&mut self) {
         if let Some(x) = self.diagnostic.execution.as_mut() { x.terminal_received = true; x.local_http_status.get_or_insert(200); }
         self.phase("finishing");
@@ -700,6 +719,9 @@ impl Audit {
 impl Drop for Audit {
     fn drop(&mut self) {
         if self.handoff.as_ref().is_some_and(|claimed| claimed.load(std::sync::atomic::Ordering::Acquire)) { return; }
+        if let (Some(info), Some(start)) = (self.diagnostic.rollover.as_mut(), self.rollover_at) {
+            info.elapsed_ms = start.elapsed().as_millis() as u64;
+        }
         // Finish the active phase, including timeouts and cancellation. No extra network calls.
         self.finish_phase_timing();
         if let (Some(last), Some(x)) = (self.read_at, self.diagnostic.execution.as_mut()) {
@@ -756,6 +778,7 @@ struct PendingTurn<'a> {
     store: &'a crate::storage::Store,
     reserved: Option<(&'a str, &'a str)>,
     dispatched: &'a mut bool,
+    step_dispatched: Option<&'a mut bool>,
 }
 impl PendingTurn<'_> {
     fn release(&mut self) -> Result<()> {
@@ -767,6 +790,7 @@ impl PendingTurn<'_> {
 }
 impl Drop for PendingTurn<'_> {
     fn drop(&mut self) {
+        if let Some(step) = self.step_dispatched.as_mut() { **step = *self.dispatched; }
         if !*self.dispatched {
             let _ = self.release();
         }
@@ -800,10 +824,13 @@ fn release_claim(ctx: &Context, claim: Option<&ReplayReservation>) {
 struct TurnDispatch {
     active: Arc<std::sync::Mutex<HashSet<String>>>,
     key: String,
+    chat: Option<String>,
 }
 impl Drop for TurnDispatch {
     fn drop(&mut self) {
-        self.active.lock().unwrap().remove(&self.key);
+        let mut active = self.active.lock().unwrap();
+        active.remove(&self.key);
+        if let Some(chat) = &self.chat { active.remove(chat); }
     }
 }
 fn guard_turn(a: &mut Audit, h: &HeaderMap, v: &Value)
@@ -814,18 +841,56 @@ fn guard_turn(a: &mut Audit, h: &HeaderMap, v: &Value)
     }
     let ids = continuity::identities(h, v)
         .map_err(|e| Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable", &e)))?;
+    let chat = (a.operation == "responses").then(|| ids.iter()
+        .find(|key| !key.starts_with("turn:")).cloned()).flatten();
     let Some(key) = ids.into_iter().find(|key| key.starts_with("turn:")) else { return Ok(None); };
     let active = a.ctx.dispatching_turns.clone();
-    if !active.lock().unwrap().insert(key.clone()) {
+    let mut pending = active.lock().unwrap();
+    if pending.contains(&key) || chat.as_ref().is_some_and(|chat| pending.contains(chat)) {
         return Err(Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable",
             "同一轮次已有请求正在派发，本次未发送上游")));
     }
-    Ok(Some(TurnDispatch { active, key }))
+    pending.insert(key.clone());
+    pending.extend(chat.iter().cloned());
+    drop(pending);
+    Ok(Some(TurnDispatch { active, key, chat }))
 }
 struct ChatRouting {
     keys: Vec<String>,
     preferred: Option<String>,
+    bound_turn: Option<String>,
+    expanded: Option<Value>,
 }
+
+struct ResponseStep {
+    route: Option<ChatRouting>,
+    checkpoint_ids: Option<(String, String)>,
+    checkpoint_input: Option<Value>,
+    reservation: Option<ReplayReservation>,
+    _guard: Option<TurnDispatch>,
+}
+
+impl ResponseStep {
+    fn complete(&mut self, a: &mut Audit, account: &str, output: Option<&Value>) -> Result<()> {
+        if let Some(route) = &self.route {
+            if let Some(previous) = route.preferred.as_deref().filter(|id| *id != account) {
+                a.ctx.accounts.store.switch_task_bindings(
+                    &route.keys, previous, account, route.bound_turn.as_deref())?;
+            }
+        }
+        if let Some(info) = a.diagnostic.rollover.as_mut() { info.completed = true; }
+        if let Some(reservation) = self.reservation.as_mut() { reservation.dispatched = false; }
+        self.reservation.take();
+        if let (Some((chat, turn)), Some(body), Some(output)) =
+            (self.checkpoint_ids.take(), self.checkpoint_input.take(), output) {
+            if let Ok(mut checkpoints) = a.ctx.checkpoints.lock() {
+                checkpoints.record(chat, turn, account, body, output);
+            }
+        }
+        Ok(())
+    }
+}
+
 const MAX_ROLLOVER_ACCOUNTS: usize = 8;
 
 fn has_rollover_candidate(a: &Audit) -> bool {
@@ -833,19 +898,40 @@ fn has_rollover_candidate(a: &Audit) -> bool {
         && a.ctx.accounts.store.accounts().is_ok_and(|accounts| accounts.iter().any(|account|
             !a.excluded_accounts.contains(&account.id) && a.ctx.scheduler.available(account)))
 }
+impl Audit {
+    fn account_blocked_advice(&self, message: &str, bound: bool) -> String {
+        let advice = if bound && message.starts_with("原会话账号不可用") {
+            unavailable_advice(self, message)
+        } else { message.to_owned() };
+        let accounts = self.ctx.accounts.store.accounts().unwrap_or_default();
+        let now = crate::now();
+        let recovery = accounts.iter().filter(|account|
+            account.state == "ready" && (!bound || self.account.as_deref().is_none_or(|id| id == account.id)))
+            .filter_map(|account| crate::scheduler::quota_recovery(account, now)).min();
+        match recovery.and_then(chrono::DateTime::from_timestamp_secs) {
+            Some(time) => format!("{advice}。预计最早恢复时间 {}", time.with_timezone(&chrono::Local).format("%m/%d %H:%M:%S")),
+            None => advice,
+        }
+    }
+}
 fn unavailable_advice(a: &Audit, message: &str) -> String {
     if !message.starts_with("原会话账号不可用") { return message.to_owned(); }
+    let Some(reason) = routing_blocker(a.diagnostic.routing) else { return message.to_owned(); };
+    format!("原账号不可用；{reason}。本次请求未发送上游，请恢复原账号后重试")
+}
+fn routing_blocker(decision: Option<crate::diagnostics::RoutingDecision>) -> Option<&'static str> {
     use crate::diagnostics::RoutingDecision as Routing;
-    let reason = match a.diagnostic.routing {
+    Some(match decision {
         Some(Routing::EncryptedHistory) => "历史中包含账号专属加密内容，无法完整交给备用账号",
         Some(Routing::ServerReference) => "当前请求依赖原账号的服务端上下文引用",
         Some(Routing::BoundTurn | Routing::ToolContinuation) => "当前请求正在接续原轮次，不能换账号重放已开始的任务；可恢复原账号，或结束本轮后发送新的用户消息。完整可读历史且工具结果齐全的新用户轮可选择备用账号",
         Some(Routing::IncompleteTools) => "历史中的工具调用与结果尚未完整配对，不能直接换账号",
+        Some(Routing::MissingHistory) => "本次没有足够的可读任务历史，无法安全接力",
+        Some(Routing::CompletedToolStep) => "工具结果已保留，当前请求没有可接手的账号",
         Some(Routing::UnsupportedItem | Routing::UnsupportedContent | Routing::UnsupportedControl) =>
             "当前历史包含尚未支持安全换号的消息结构",
-        _ => return message.to_owned(),
-    };
-    format!("原账号不可用；{reason}。本次请求未发送上游，请恢复原账号后重试")
+        _ => return None,
+    })
 }
 async fn prepare_routed(
     a: &mut Audit,
@@ -924,7 +1010,10 @@ async fn prepare_routed(
                 Ok(lease) => lease,
                 Err(error) => {
                     a.diagnostic.failure_stage = Some(FailureStage::Queue);
-                    let advice = unavailable_advice(a, &error);
+                    if let Some(pin) = pin.as_deref() { a.account = Some(pin.to_owned()); }
+                    let advice = if a.operation == "responses" {
+                        a.account_blocked_advice(&error, error.starts_with("原会话账号不可用"))
+                    } else { unavailable_advice(a, &error) };
                     // A pinned continuation needs an explicit recovery action.
                     // Reporting 503 makes native clients retry the same blocked
                     // turn although no amount of immediate retry can unpin it.
@@ -984,13 +1073,11 @@ async fn prepare_routed(
             )))
         }
     };
-    let bound = if let Some(route) = routing {
-        match route.preferred.as_deref() {
-            Some(previous) if previous != lease.account.id =>
-                a.ctx.accounts.store.switch_chat_bindings(&route.keys, previous, &lease.account.id),
-            _ => a.ctx.accounts.store.bind_many(&route.keys, &lease.account.id),
-        }
-    } else { a.ctx.accounts.store.bind_many(&keys, &lease.account.id) };
+    let bound = match routing {
+        Some(route) if route.preferred.as_deref().is_some_and(|old| old != lease.account.id) => Ok(()),
+        Some(route) => a.ctx.accounts.store.bind_many(&route.keys, &lease.account.id),
+        None => a.ctx.accounts.store.bind_many(&keys, &lease.account.id),
+    };
     if let Err(e) = bound {
         return Err(Box::new(a.error(
             StatusCode::CONFLICT,
@@ -1000,106 +1087,113 @@ async fn prepare_routed(
     }
     Ok((lease, token))
 }
-async fn prepare_response(
-    a: &mut Audit, h: &mut HeaderMap, v: &mut Value, require_portable: bool,
-) -> std::result::Result<(Lease, String), Box<Response>> {
-    if let Err(e) = portable::sanitize_rolled_history(&a.ctx, h, v) {
-        return Err(Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable", &e)));
-    }
-    // Only a complete new user turn can use a soft chat preference. A tool
-    // continuation, image turn, compacted history or server reference keeps its
-    // original hard affinity. Unknown input is never made portable by guessing.
-    let portability = portable::check(v);
+fn response_route(a: &mut Audit, h: &HeaderMap, v: &Value) -> Result<Option<ChatRouting>> {
     use crate::diagnostics::RoutingDecision as Routing;
-    a.diagnostic.routing = Some(match portability.err() {
-        None => Routing::Portable,
-        Some(portable::BlockReason::ServerReference) => Routing::ServerReference,
-        Some(portable::BlockReason::MissingHistory) => Routing::MissingHistory,
-        Some(portable::BlockReason::NotNewUserTurn) => Routing::ToolContinuation,
-        Some(portable::BlockReason::EncryptedHistory) => Routing::EncryptedHistory,
-        Some(portable::BlockReason::UnsupportedControl) => Routing::UnsupportedControl,
-        Some(portable::BlockReason::UnsupportedContent) => Routing::UnsupportedContent,
-        Some(portable::BlockReason::IncompleteTools) => Routing::IncompleteTools,
-        Some(portable::BlockReason::UnsupportedItem) => Routing::UnsupportedItem,
-    });
-    let identities = continuity::identities(h, v);
-    let unbound_turn = identities.as_ref().is_ok_and(|ids| {
-        ids.iter().filter(|key| key.starts_with("turn:")).all(|key|
-            a.ctx.accounts.store.binding(key).is_ok_and(|account| account.is_none()))
-    });
-    let has_reference = continuity::has_account_reference(h, v);
-    let can_switch = portability.is_ok() && unbound_turn && !has_reference;
-    if has_reference { a.diagnostic.routing = Some(Routing::ServerReference); }
-    if !has_reference && portability.is_ok() && !unbound_turn { a.diagnostic.routing = Some(Routing::BoundTurn); }
-    // A readable projection may omit known old reasoning, but it must never
-    // turn unowned ciphertext from imported/unknown history into a portable
-    // request by silently dropping it.
-    if can_switch && opaque_keys(&v["input"]).iter().any(|key|
-        !a.ctx.accounts.store.binding(key).is_ok_and(|owner| owner.is_some())) {
-        a.diagnostic.routing = Some(Routing::EncryptedHistory);
-    }
-    let (keys, preferred) = if a.diagnostic.routing == Some(Routing::Portable) {
-        match portable::chat_preference(&a.ctx, h, v) {
-            Ok(state) => state,
-            Err(e) => return Err(Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable", &e))),
+    let ids = continuity::identities(h, v)?;
+    let (keys, preferred) = portable::chat_preference(&a.ctx, h, v)?;
+    let turn = ids.iter().find(|key| key.starts_with("turn:"));
+    let turn_owner = turn.map(|key| a.ctx.accounts.store.binding(key)).transpose()?.flatten();
+    let mut expanded = None;
+    if let (Some(chat), Some(turn), Some(owner)) = (keys.first(), turn, turn_owner.as_deref()) {
+        if v["previous_response_id"].is_string() && preferred.as_deref() == Some(owner)
+            && !h.contains_key("conversation_id") && v["conversation"].is_null() && v["conversation_id"].is_null()
+            && a.ctx.accounts.store.binding(&binding_key("response", v["previous_response_id"].as_str().unwrap()))?.as_deref() == Some(owner) {
+            expanded = a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.expand(chat, turn, owner, v);
         }
-    } else {
-        (Vec::new(), None)
+    }
+    let input = expanded.as_ref().unwrap_or(v);
+    let tool_step = portable::is_tool_step(input);
+    let mut decision = match portable::check(input) {
+        Ok(()) => if tool_step { Routing::CompletedToolStep } else { Routing::Portable },
+        Err(portable::BlockReason::ServerReference) => Routing::ServerReference,
+        Err(portable::BlockReason::MissingHistory) => Routing::MissingHistory,
+        Err(portable::BlockReason::NotNewUserTurn) => Routing::ToolContinuation,
+        Err(portable::BlockReason::EncryptedHistory) => Routing::EncryptedHistory,
+        Err(portable::BlockReason::UnsupportedControl) => Routing::UnsupportedControl,
+        Err(portable::BlockReason::UnsupportedContent) => Routing::UnsupportedContent,
+        Err(portable::BlockReason::IncompleteTools) => Routing::IncompleteTools,
+        Err(portable::BlockReason::UnsupportedItem) => Routing::UnsupportedItem,
     };
-    if a.diagnostic.routing == Some(Routing::Portable) && keys.is_empty() {
-        a.diagnostic.routing = Some(Routing::MissingChatIdentity);
+    if h.contains_key("conversation_id") || continuity::has_account_reference(h, input) {
+        decision = Routing::ServerReference;
     }
-    if a.diagnostic.routing != Some(Routing::Portable) {
-        if require_portable {
-            return Err(Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable",
-                "等待备用账号时会话归属已变化，本次未再次发送")));
+    if matches!(decision, Routing::Portable | Routing::CompletedToolStep) {
+        decision = if tool_step && turn_owner.is_none() {
+            Routing::ToolContinuation
+        } else if turn_owner.is_some() && (!tool_step || turn_owner != preferred) {
+            Routing::BoundTurn
+        } else if keys.is_empty() {
+            Routing::MissingChatIdentity
+        } else if opaque_keys(&input["input"]).iter().any(|key|
+            !a.ctx.accounts.store.binding(key).is_ok_and(|owner| owner.is_some())) {
+            Routing::EncryptedHistory
+        } else { decision };
+    }
+    if decision == Routing::CompletedToolStep && expanded.is_none() {
+        if let (Some(chat), Some(turn), Some(owner)) = (keys.first(), turn, turn_owner.as_deref()) {
+            if !a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.accepts_inline(chat, turn, owner, v) {
+                decision = Routing::ToolContinuation;
+            }
         }
-        return prepare(a, h, v).await;
     }
-    let route = ChatRouting { keys, preferred };
-    let result = prepare_routed(a, h, v, Some(&route)).await?;
-    let account = &result.0.account.id;
-    let foreign_state = continuity::required(h, v).iter().any(|key|
-        !a.ctx.accounts.store.binding(key).is_ok_and(|bound| bound.as_deref() == Some(account.as_str())));
-    if route.preferred.as_deref().is_some_and(|old| old != account) || foreign_state {
-        portable::apply_projection(v);
-        h.remove("x-codex-turn-state");
-    }
-    // The dispatch site reserves the new turn before sending. Only a proven
-    // pre-dispatch failure or explicit refusal may clear that reservation.
-    Ok(result)
+    a.diagnostic.routing = Some(decision);
+    Ok(matches!(decision, Routing::Portable | Routing::CompletedToolStep).then(|| ChatRouting {
+        keys, preferred, bound_turn: turn.filter(|_| turn_owner.is_some()).cloned(), expanded,
+    }))
 }
-async fn quota_retry_delay(response: &mut reqwest::Response) -> i64 {
+
+struct RejectionDetails {
+    delay: i64,
+    confirmed_auth: bool,
+    execution_observed: bool,
+}
+
+async fn rejection_details(response: &mut reqwest::Response) -> RejectionDetails {
     let retry_after = response.headers().get("retry-after")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|&seconds| seconds >= 0);
-    // Codex distinguishes quota exhaustion from a transient rate limit using
-    // error.type and error.resets_at. Inspect only a bounded JSON error and
-    // discard the body. See openai/codex 7457b726, codex-api/src/api_bridge.rs.
-    let reset = if matches!(response_type(response), ResponseType::Json | ResponseType::Missing) {
-        const MAX_QUOTA_ERROR_BYTES: usize = 16 * 1024;
-        tokio::time::timeout(Duration::from_secs(1), async {
+    let mut reset = None;
+    let mut confirmed_auth = false;
+    let mut execution_observed = false;
+    if matches!(response_type(response), ResponseType::Json | ResponseType::Missing) {
+        const MAX_ERROR_BYTES: usize = 16 * 1024;
+        let parsed = tokio::time::timeout(Duration::from_secs(1), async {
             let mut body = Vec::new();
             while let Some(chunk) = response.chunk().await.ok()? {
-                if body.len() + chunk.len() > MAX_QUOTA_ERROR_BYTES { return None; }
+                if body.len() + chunk.len() > MAX_ERROR_BYTES { return None; }
                 body.extend_from_slice(&chunk);
             }
-            let envelope: Value = serde_json::from_slice(&body).ok()?;
-            let error = &envelope["error"];
-            if error["type"] != "usage_limit_reached" { return None; }
-            error["resets_at"].as_i64()?.checked_sub(crate::now()).filter(|&seconds| seconds > 0)
-        }).await.ok().flatten()
-    } else {
-        None
-    };
-    retry_after.into_iter().chain(reset).max().unwrap_or(60).clamp(1, 86400 * 7)
+            serde_json::from_slice::<Value>(&body).ok()
+        }).await.ok().flatten();
+        if let Some(value) = parsed {
+            let error = &value["error"];
+            if response_admission::confirmed_quota(error) {
+                reset = response_admission::reset_delay(error);
+            }
+            execution_observed = !value["output"].is_null() || !value["usage"].is_null()
+                || !value["response"].is_null() || !value["delta"].is_null();
+            confirmed_auth = !execution_observed && ["type", "code"].iter().any(|key| matches!(error[*key].as_str(),
+                Some("invalid_api_key" | "invalid_authentication" | "authentication_error" |
+                    "token_expired" | "invalid_token" | "token_invalidated")));
+        }
+    }
+    RejectionDetails {
+        delay: retry_after.into_iter().chain(reset).max().unwrap_or(60).clamp(1, 86400 * 7),
+        confirmed_auth,
+        execution_observed,
+    }
 }
-async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Response {
+async fn rejected(a: &mut Audit, lease: &Lease, r: reqwest::Response) -> Response {
+    rejected_with_delay(a, lease, r, None).await
+}
+async fn rejected_with_delay(a: &mut Audit, lease: &Lease, mut r: reqwest::Response, delay: Option<i64>) -> Response {
     a.received(&r);
     a.diagnostic.failure_stage = Some(FailureStage::UpstreamRejected);
     let status = r.status();
-    let delay = if status == StatusCode::TOO_MANY_REQUESTS { quota_retry_delay(&mut r).await } else { 0 };
+    let delay = if let Some(delay) = delay { delay }
+        else if status == StatusCode::TOO_MANY_REQUESTS { rejection_details(&mut r).await.delay }
+        else { 0 };
     let _ = a
         .ctx
         .accounts
@@ -1109,11 +1203,6 @@ async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Res
         401 => (
             "reauthorization_required",
             "上游拒绝了授权，请重新登录该账号",
-        ),
-        429 if matches!(a.diagnostic.routing, Some(crate::diagnostics::RoutingDecision::ToolContinuation
-            | crate::diagnostics::RoutingDecision::BoundTurn)) => (
-            "upstream_rate_limited",
-            "原账号拒绝了当前轮的后续请求。请恢复原账号，或结束本轮后发送新的用户消息；完整可读历史且工具结果齐全的新用户轮可由备用账号接续。本次后续请求未执行，不会自动换账号重放已开始的轮次",
         ),
         429 => ("upstream_rate_limited", "账号已限流并进入冷却，请稍后重试"),
         400 if a.operation == "models" => (
@@ -1132,11 +1221,22 @@ async fn rejected(a: &mut Audit, lease: &Lease, mut r: reqwest::Response) -> Res
     };
     // Preserve the actual upstream 429 in diagnostics, but stop automatic
     // retry of a tool continuation that requires a new user decision.
-    let local_status = if status == StatusCode::TOO_MANY_REQUESTS && matches!(a.diagnostic.routing,
-        Some(crate::diagnostics::RoutingDecision::ToolContinuation | crate::diagnostics::RoutingDecision::BoundTurn)) {
+    use crate::diagnostics::RoutingDecision as Routing;
+    let tool_block = matches!(a.diagnostic.routing, Some(Routing::ToolContinuation | Routing::BoundTurn))
+        && a.operation == "responses";
+    let local_status = if status == StatusCode::TOO_MANY_REQUESTS && tool_block {
         StatusCode::CONFLICT
     } else { status };
-    let mut response = a.error(local_status, code, msg);
+    let advice = if status == StatusCode::TOO_MANY_REQUESTS && a.operation == "responses" {
+        let bound = tool_block || matches!(a.diagnostic.routing, Some(
+            Routing::ServerReference | Routing::EncryptedHistory | Routing::IncompleteTools));
+        let explanation = if bound {
+            let reason = routing_blocker(a.diagnostic.routing).unwrap_or("当前请求依赖原账号");
+            format!("原账号拒绝了当前请求；{reason}。已保留任务进度")
+        } else { msg.to_owned() };
+        a.account_blocked_advice(&explanation, bound)
+    } else { msg.to_owned() };
+    let mut response = a.error(local_status, code, &advice);
     copy_image_headers(r.headers(), response.headers_mut());
     response
 }
@@ -1316,6 +1416,8 @@ struct Observer {
     usage: Option<crate::usage::TokenUsage>,
     response_model: Option<String>,
     streaming: bool,
+    capture_completed: bool,
+    quota: Option<business_quota::Snapshot>,
     output_event_observed: bool,
     tool_call_observed: bool,
     failure_signal: Option<(u16, i64)>,
@@ -1341,6 +1443,7 @@ impl Observer {
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Ok(mut v) = serde_json::from_str::<Value>(&data) {
+                if let Some(snapshot) = business_quota::Snapshot::from_event(&v) { self.quota = Some(snapshot); }
                 self.output_event_observed |= matches!(v["type"].as_str(), Some("response.output_text.delta" | "response.output_text.done" | "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" | "response.output_audio.delta"))
                     || v["response"]["output"].as_array().is_some_and(|items| items.iter().any(|item| item["type"]=="message"))
                     || v["item"]["type"]=="message";
@@ -1368,7 +1471,7 @@ impl Observer {
                         self.terminal_event=Some("completed");
                         bind_output(ctx, &v["response"], account)?;
                         self.terminal = true;
-                        if !self.streaming {
+                        if !self.streaming || self.capture_completed {
                             self.completed = Some(v["response"].take());
                         }
                     }
@@ -1486,95 +1589,205 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     }
     let mut replay = match native_claim(&mut a, &h, &v) { Ok(claim) => claim, Err(response) => return *response };
     let turn = match guard_turn(&mut a, &h, &v) { Ok(turn) => turn, Err(response) => return *response };
-    let stream = v["stream"].as_bool().unwrap_or(false);
-    let (mut lease, mut t) = match prepare_response(&mut a, &mut h, &mut v, false).await {
-        Ok(v) => v,
-        Err(r) => { release_claim(&a.ctx, replay.as_ref()); return *r; },
+    let checkpoint_ids = checkpoint::identities(&h, &v);
+    let reservation = if let Some((_, turn)) = &checkpoint_ids {
+        match replay_guard::claim_turn_step(&a.ctx, turn) {
+            Ok(claim) => Some(ReplayReservation { ctx: a.ctx.clone(), claim, dispatched: false }),
+            Err(_) => return a.error(StatusCode::CONFLICT, "continuity_unavailable",
+                "原轮次有步骤尚未确认完成，请先核对任务和工具结果。本次未发送上游"),
+        }
+    } else { None };
+    let route = match response_route(&mut a, &h, &v) {
+        Ok(route) => route,
+        Err(e) => return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e),
     };
+    if route.is_none() {
+        if let Err(e) = portable::sanitize_rolled_history(&a.ctx, &mut h, &mut v) {
+            return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+        }
+    }
+    let stream = v["stream"].as_bool().unwrap_or(false);
     v["stream"] = json!(true);
     v["store"] = json!(false);
-    if v.get("instructions").is_none() {
-        v["instructions"] = json!("");
-    }
-    let portable_attempt = a.diagnostic.routing == Some(crate::diagnostics::RoutingDecision::Portable);
-    let r = loop {
-        let r = match request(&mut a, &lease, &t, &h, reqwest::Method::POST, "/responses").await {
-            Ok(r) => r.header("accept", "text/event-stream").json(&v),
-            Err(e) => return a.network_error(e),
+    if v.get("instructions").is_none() { v["instructions"] = json!(""); }
+    let mut step = ResponseStep { route, checkpoint_ids, checkpoint_input: None, reservation, _guard: turn };
+    let mut trigger = None;
+    let mut attempts = 0;
+    let mut first_rejected_account = None;
+    let (headers, lease, mut upstream) = loop {
+        let (lease, token) = match prepare_routed(&mut a, &h, &v, step.route.as_ref()).await {
+            Ok(prepared) => prepared,
+            Err(response) => return *response,
         };
-        let reserved_turn = turn.as_ref().filter(|_| portable_attempt);
+        let account = lease.account.id.as_str();
+        if let Some(route) = step.route.as_mut() {
+            if route.preferred.is_none() { route.preferred = Some(account.to_owned()); }
+        }
+        let previous = step.route.as_ref().and_then(|route| route.preferred.as_deref());
+        let switched = previous.is_some_and(|previous| previous != account);
+        let mut attempt_headers = h.clone();
+        let mut projected = None;
+        if let Some(route) = step.route.as_ref() {
+            let owner_changed = continuity::required(&h, &v).iter().any(|key|
+                !a.ctx.accounts.store.binding(key).is_ok_and(|owner| owner.as_deref() == Some(account)));
+            if switched {
+                let mut input = route.expanded.as_ref().unwrap_or(&v).clone();
+                input["stream"] = json!(true);
+                input["store"] = json!(false);
+                if input.get("instructions").is_none() { input["instructions"] = json!(""); }
+                portable::apply_projection(&mut input);
+                portable::detach_turn_state(&mut attempt_headers, &mut input);
+                projected = Some(input);
+            } else if portable::has_rolled(&a.ctx, &route.keys, account) {
+                let mut input = v.clone();
+                if let Err(e) = portable::sanitize_rolled_history(&a.ctx, &mut attempt_headers, &mut input) {
+                    return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+                }
+                if continuity::required(&attempt_headers, &input).iter().any(|key|
+                    !a.ctx.accounts.store.binding(key).is_ok_and(|owner| owner.as_deref() == Some(account))) {
+                    return a.error(StatusCode::CONFLICT, "continuity_unavailable", "历史中存在其他账号的上下文，无法安全发送");
+                }
+                projected = Some(input);
+            } else if route.expanded.is_none() && owner_changed {
+                return a.error(StatusCode::CONFLICT, "continuity_unavailable", "历史中存在其他账号的上下文，无法安全发送");
+            }
+        }
+        let source = projected.as_ref().unwrap_or(&v);
+        let from = first_rejected_account.as_deref().or(previous);
+        if let Some(from) = from.filter(|from| *from != account) {
+            let reason = trigger.unwrap_or_else(|| match lease.selection {
+                crate::scheduler::SelectionReason::LowQuotaSwitch => RolloverReason::LowQuota,
+                crate::scheduler::SelectionReason::RequestFallback => RolloverReason::AuthorizationUnavailable,
+                _ => RolloverReason::AccountUnavailable,
+            });
+            a.rollover(from, account, reason, attempts + 1);
+        }
+        let builder = match request(&mut a, &lease, &token, &attempt_headers, reqwest::Method::POST, "/responses").await {
+            Ok(builder) => builder.header("accept", "text/event-stream").json(source),
+            Err(error) => return a.network_error(error),
+        };
+        if !a.ctx.accounts.store.account(account).is_ok_and(|current| a.ctx.scheduler.available(&current))
+            && step.route.is_some() {
+            a.excluded_accounts.push(account.to_owned());
+            trigger.get_or_insert(RolloverReason::AccountUnavailable);
+            drop(builder);
+            a.route_lease = None;
+            if has_rollover_candidate(&a) { continue; }
+            return a.error(StatusCode::SERVICE_UNAVAILABLE, "account_unavailable",
+                &a.account_blocked_advice("没有可接手的账号", false));
+        }
+        let reserved_turn = step._guard.as_ref().filter(|_| step.route.as_ref().is_some_and(|route| route.bound_turn.is_none()));
         if let Some(turn) = reserved_turn {
-            if let Err(e) = a.ctx.accounts.store.reserve_turn(&turn.key, &lease.account.id) {
+            if let Err(e) = a.ctx.accounts.store.reserve_turn(&turn.key, account) {
                 return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
             }
         }
         a.phase("catalog_headers");
+        attempts += 1;
         let store = a.ctx.accounts.store.clone();
         let mut dispatched = false;
         let mut pending = PendingTurn {
             store: &store,
-            reserved: reserved_turn.map(|turn| (turn.key.as_str(), lease.account.id.as_str())),
+            reserved: reserved_turn.map(|turn| (turn.key.as_str(), account)),
             dispatched: replay.as_mut().map_or(&mut dispatched, |claim| &mut claim.dispatched),
+            step_dispatched: step.reservation.as_mut().map(|claim| &mut claim.dispatched),
         };
-        let result = a.send(r, Duration::from_secs(180), pending.dispatched).await;
-        if result.as_ref().is_ok_and(|r| r.status() == StatusCode::TOO_MANY_REQUESTS) {
-            // Explicit refusal, before output. The next dispatch re-arms the guard.
-            *pending.dispatched = false;
-        }
-        if !*pending.dispatched {
-            if let Err(e) = pending.release() {
-                return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
-            }
-        }
-        drop(pending);
+        let result = a.send(builder, Duration::from_secs(180), pending.dispatched).await;
         let mut r = match result {
             Ok(r) => r,
             Err(e) => return a.network_error(e),
         };
-        if r.status() != StatusCode::TOO_MANY_REQUESTS || !portable_attempt {
-            break r;
+        let status = r.status();
+        let mut delay = None;
+        let mut refusal = None;
+        if status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::UNAUTHORIZED && step.route.is_some()) {
+            let details = rejection_details(&mut r).await;
+            delay = Some(details.delay);
+            if status == StatusCode::TOO_MANY_REQUESTS && !details.execution_observed {
+                refusal = Some(RolloverReason::QuotaRefusal);
+            } else if details.confirmed_auth {
+                refusal = Some(RolloverReason::AuthorizationRefusal);
+            }
         }
-        a.excluded_accounts.push(lease.account.id.clone());
-        if !has_rollover_candidate(&a) { break r; }
-        let delay = quota_retry_delay(&mut r).await;
-        let _ = a.ctx.accounts.mark_failure(&lease.account.id, 429, delay).await;
-        drop(r);
-        drop(lease);
-        a.route_lease = None;
-        let next = match prepare_response(&mut a, &mut h, &mut v, true).await {
-            Ok(next) => next,
-            Err(response) => { release_claim(&a.ctx, replay.as_ref()); return *response; },
-        };
-        lease = next.0;
-        t = next.1;
-        // The report format describes one upstream send and its optional
-        // connector retry. Use the new account's transport and request size.
-        a.transport = Default::default();
+        if status.is_success() {
+            if let Some(snapshot) = business_quota::Snapshot::from_headers(r.headers()) {
+                business_quota::save(&a, &lease, snapshot).await;
+            }
+        }
+        let mut rejected_response = Some(r);
+        let mut opened = None;
+        if status.is_success() {
+            let r = rejected_response.take().unwrap();
+            a.received(&r);
+            let telemetry = a.transport.clone();
+            let headers = r.headers().clone();
+            let body = r.bytes_stream().inspect(move |chunk| {
+                if let Ok(b) = chunk { telemetry.lock().unwrap().response_bytes += b.len() as u64; }
+            }).boxed();
+            let (refused, body) = if step.route.is_some() && pending.step_dispatched.is_some() {
+                response_admission::inspect(body, &a.ctx.cancel).await
+            } else { (None, body) };
+            if let Some(seconds) = refused {
+                delay = Some(seconds);
+                refusal = Some(RolloverReason::QuotaRefusal);
+            }
+            opened = Some((headers, body));
+        }
+        if let Some(reason) = refusal {
+            *pending.dispatched = false;
+            if let Err(e) = pending.release() {
+                return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+            }
+            drop(pending);
+            let retry = step.route.is_some();
+            if retry {
+                a.excluded_accounts.push(account.to_owned());
+                first_rejected_account.get_or_insert_with(|| account.to_owned());
+                a.rollover_at.get_or_insert_with(Instant::now);
+                trigger.get_or_insert(reason);
+            }
+            let rejected_status = if reason == RolloverReason::AuthorizationRefusal { 401 } else { 429 };
+            if retry && has_rollover_candidate(&a) {
+                if let Err(e) = a.ctx.accounts.mark_failure(account, rejected_status, delay.unwrap_or(60)).await {
+                    return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+                }
+                a.route_lease = None;
+                a.transport = Default::default();
+                continue;
+            }
+            if status.is_success() {
+                a.diagnostic.failure_stage = Some(FailureStage::UpstreamRejected);
+                a.diagnostic.details = Some(fusion_report_protocol::FailureDetails {
+                    upstream_failure: Some("rate_limit".into()), ..Default::default()
+                });
+                let _ = a.ctx.accounts.mark_failure(account, 429, delay.unwrap_or(60)).await;
+                return a.error(StatusCode::CONFLICT, "upstream_rate_limited",
+                    &a.account_blocked_advice("账号已限流，当前没有可接手的账号", false));
+            }
+            return rejected_with_delay(&mut a, &lease, rejected_response.unwrap(), delay).await;
+        }
+        drop(pending);
+        if let Some(r) = rejected_response { return rejected_with_delay(&mut a, &lease, r, delay).await; }
+        if step.checkpoint_ids.is_some() {
+            let history = if source["previous_response_id"].is_null() { source }
+                else { step.route.as_ref().and_then(|route| route.expanded.as_ref()).unwrap_or(source) };
+            step.checkpoint_input = checkpoint::Checkpoints::source(history);
+        }
+        let (headers, body) = opened.unwrap();
+        break (headers, lease, body);
     };
     drop(v);
-    a.received(&r);
-    if !r.status().is_success() {
-        if r.status() == StatusCode::TOO_MANY_REQUESTS { release_claim(&a.ctx, replay.as_ref()); }
-        return rejected(&mut a, &lease, r).await;
-    }
-    drop(turn);
-    let turn_state = r.headers().get("x-codex-turn-state").cloned();
-    // The official client parses SSE bytes even when the backend omits/mislabels
-    // Content-Type. Validate an actual event before exposing that response as SSE.
-    // Reference: openai/codex 3535c22, codex-api/src/sse/responses.rs.
-    let labelled_sse = response_type(&r) == ResponseType::Sse;
-    let mime = match response_type(&r) {
+    let turn_state = headers.get("x-codex-turn-state").cloned();
+    let response_type = a.diagnostic.response_type.unwrap_or(ResponseType::Missing);
+    let labelled_sse = response_type == ResponseType::Sse;
+    let mime = match response_type {
         ResponseType::Missing => "缺失",
         ResponseType::Html => "HTML",
         ResponseType::Json => "JSON",
-        ResponseType::Sse => "事件流",
         ResponseType::Other => "其他",
+        ResponseType::Sse => "事件流",
     };
     let request_id = a.id.clone();
-    let telemetry = a.transport.clone();
-    let mut upstream = r.bytes_stream().inspect(move |chunk| {
-        if let Ok(b) = chunk { telemetry.lock().unwrap().response_bytes += b.len() as u64; }
-    }).boxed();
     if !labelled_sse {
         let mut prefix: Vec<u8> = Vec::new();
         let mut frame_start = 0;
@@ -1697,6 +1910,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     }
     let mut obs = Observer {
         streaming: stream,
+        capture_completed: step.checkpoint_input.is_some(),
         ..Observer::default()
     };
     if !stream {
@@ -1707,6 +1921,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     a.phase("streaming");
                     let observed = obs.push(&b, &a.ctx, &lease.account.id);
                     a.observe_events(&obs);
+                    if let Some(snapshot) = obs.quota.take() { business_quota::save(&a, &lease, snapshot).await; }
                     if obs.validated_sse { a.diagnostic.detected_response_type = Some(ResponseType::Sse); }
                     a.response_model = obs.response_model.clone();
                     if let Err(e) = observed {
@@ -1738,6 +1953,9 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             return a.error(StatusCode::BAD_GATEWAY, code, advice);
         }
         if let Some(response) = obs.completed {
+            if let Err(e) = step.complete(&mut a, &lease.account.id, Some(&response)) {
+                return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
+            }
             a.success();
             return Json(response).into_response();
         }
@@ -1759,6 +1977,9 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     a.phase("streaming");
                     let observed=obs.push(&b,&a.ctx,&account);
                     a.observe_events(&obs);
+                    if let (Some(snapshot), Some(current)) = (obs.quota.take(), lease.as_ref()) {
+                        business_quota::save(&a, current, snapshot).await;
+                    }
                     if obs.validated_sse { a.diagnostic.detected_response_type=Some(ResponseType::Sse); }
                     a.response_model=obs.response_model.clone();
                     if observed.is_err(){a.status="stream_invalid".into();a.diagnostic.failure_stage=Some(FailureStage::EventValidation);a.advice="上游事件格式错误，未自动重放".into();yield Err(std::io::Error::other("codex_pool: invalid upstream stream"));break;}
@@ -1770,8 +1991,16 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                             a.status = code.into();
                             a.advice = advice.into();
                         } else {
+                            if let Err(e) = step.complete(&mut a, &account, obs.completed.as_ref()) {
+                                a.status = "continuity_unavailable".into();
+                                a.advice = e;
+                                a.diagnostic.failure_stage = Some(FailureStage::Unknown);
+                                yield Err(std::io::Error::other("codex_pool: task account could not be committed"));
+                                break;
+                            }
                             a.success();
                         }
+                        step._guard.take();
                         // The upstream operation has ended. Do not keep its account
                         // occupied while the client consumes the final buffered bytes.
                         drop(upstream);
@@ -1934,6 +2163,7 @@ mod tests {
     pub(super) fn ctx(accounts: Arc<Accounts>, upstream: String) -> Context {
         Context {
             dispatching_turns: Default::default(),
+            checkpoints: Default::default(),
             requests: Arc::new(runtime::Registry::default()),
             draining: CancellationToken::new(),
             admission: Arc::new(admission::Admission::default()),

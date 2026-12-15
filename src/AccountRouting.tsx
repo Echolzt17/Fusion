@@ -13,6 +13,7 @@ const selection: Record<string, string> = {
 };
 const routing: Record<string, string> = {
   portable: '完整可读的新用户轮次，允许按策略选择账号',
+  completed_tool_step: '工具结果齐全，可在原聊天继续下一步',
   bound_turn: '同一轮次保持原账号',
   missing_chat_identity: '缺少聊天标识，不能安全跨账号接力',
   server_reference: '包含账号专属引用，保持原账号',
@@ -26,7 +27,19 @@ const routing: Record<string, string> = {
 };
 export function requestSelectionText(log: Log): string {
   const d = log.diagnostic;
-  return [d?.selection ? selection[d.selection] : null, d?.routing ? routing[d.routing] : null].filter(Boolean).join('；') || '历史未记录选用依据，无法确认是否满足切换条件';
+  const rollover = d?.rollover;
+  const reasons: Record<string, string> = {
+    low_quota: '原账号额度不足',
+    account_unavailable: '原账号不可用',
+    authorization_unavailable: '原账号无法取得授权',
+    quota_refusal: '原账号明确拒绝额度',
+    authorization_refusal: '原账号明确拒绝授权',
+  };
+  const handover = rollover
+    ? `${reasons[rollover.reason] ?? '原账号无法继续'}，${rollover.completed ? '已由备用账号接续' : '备用账号尚未完成本步骤'}（${rollover.attempts} 次尝试，${(rollover.elapsedMs / 1000).toFixed(1)} 秒）`
+    : null;
+  return [handover, d?.selection ? selection[d.selection] : null, d?.routing ? routing[d.routing] : null]
+    .filter(Boolean).join('；') || '历史未记录选用依据，无法确认是否满足切换条件';
 }
 // Request start order, not completion order; model checks must never stand in for business.
 export function latestBusinessRequest(logs: Log[]): Log | undefined {

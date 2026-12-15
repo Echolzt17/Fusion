@@ -214,3 +214,10 @@ mod tests {
         assert!(claim_authenticated(&ctx, &headers, &body, "responses").is_err());
     }
 }
+
+/// A distinct durable reservation for a native turn whose last model step
+/// can have executed. A modified body cannot bypass this reservation.
+pub(super) fn claim_turn_step(ctx: &Context, turn: &str) -> Result<NativeReplayClaim> {
+    let digest = super::binding_key("responses-step/v1", turn);
+    ctx.accounts.store.claim_native_replay(digest.split_once(':').unwrap().1, &[])
+}

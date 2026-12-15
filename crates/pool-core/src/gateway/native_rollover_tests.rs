@@ -11,6 +11,7 @@ struct Native {
     output: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     id: u64,
     completed: Option<Value>,
+    tool_fixture: Option<std::path::PathBuf>,
 }
 impl Native {
     async fn start(engine: &Path, root: &Path) -> Self {
@@ -19,15 +20,29 @@ impl Native {
             .kill_on_drop(true).spawn().expect("start isolated actual native engine");
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut native = Self { child, input, output, id: 0, completed: None };
+        let mut native = Self { child, input, output, id: 0, completed: None, tool_fixture: None };
         native.call("initialize", json!({"clientInfo":{"name":"fusion-native-rollover","version":"1"},"capabilities":{"experimentalApi":true}})).await;
         native.input.write_all(b"{\"method\":\"initialized\"}\n").await.unwrap();
         native
     }
     async fn next(&mut self) -> Value {
-        let line = self.output.next_line().await.unwrap().expect("native engine must remain available");
-        assert!(line.len() <= 64 * 1024 * 1024, "bounded isolated native RPC output");
-        serde_json::from_str(&line).expect("native JSON-RPC response")
+        loop {
+            let line = self.output.next_line().await.unwrap().expect("native engine must remain available");
+            assert!(line.len() <= 64 * 1024 * 1024, "bounded isolated native RPC output");
+            let message: Value = serde_json::from_str(&line).expect("native JSON-RPC response");
+            let Some(path) = self.tool_fixture.as_ref().filter(|_| message["method"] == "item/tool/call") else {
+                return message;
+            };
+            assert_eq!(message["params"]["tool"], "fusion_fixture_append");
+            let stage = message["params"]["arguments"]["stage"].as_u64().unwrap();
+            assert!((1..=32).contains(&stage));
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(file, "{stage}").unwrap();
+            let reply = json!({"id":message["id"],"result":{"success":true,
+                "contentItems":[{"type":"inputText","text":format!("Public tool stage {stage} finished")}]}});
+            self.input.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        }
     }
     async fn raw_call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
@@ -54,7 +69,7 @@ impl Native {
     async fn completed(&mut self, thread: &str, turn: &str, stage: &str, diagnostic: Option<&StdMutex<Vec<Value>>>) {
         let result = self.turn_result(thread, turn).await;
         if result["status"] != "completed" {
-            if let Some(inputs) = diagnostic { eprintln!("actual-native-input-structure: {}", serde_json::to_string(&*inputs.lock().unwrap()).unwrap()); }
+            if let Some(inputs) = diagnostic { eprintln!("actual-native-input-structure: {}", inputs.lock().unwrap().last().unwrap_or(&Value::Null)); }
         }
         assert_eq!(result["status"], "completed", "{stage}: actual native turn must complete without a manual retry; public-fake error={}", result["error"]);
     }
@@ -114,6 +129,10 @@ fn fixture_response(n: usize, summary: bool) -> String {
     let items = if summary { vec![message] }
         else if n == 0 { vec![reasoning, standalone, agent, message] }
         else { vec![reasoning, message] };
+    fixture_events(n, items)
+}
+
+fn fixture_events(n: usize, items: Vec<Value>) -> String {
     let mut events = vec![json!({"type":"response.created","response":{"id":format!("fixture-response-{n}"),"object":"response","status":"in_progress"}})];
     for (index, item) in items.iter().enumerate() {
         events.push(json!({"type":"response.output_item.added","output_index":index,"item":item}));
@@ -130,11 +149,13 @@ enum RolloverScenario {
     ExhaustedAfterCompaction,
     QuotaRefusal,
     LowReserve,
+    ToolQuotaRefusal,
 }
 
 async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
     let local_compaction = scenario == RolloverScenario::ExhaustedAfterCompaction;
     let quota_refusal = scenario == RolloverScenario::QuotaRefusal;
+    let tool_refusal = scenario == RolloverScenario::ToolQuotaRefusal;
     let (_database, accounts) = fixture();
     add(&accounts, "a"); add(&accounts, "b");
     accounts.vault.set("gateway-key", "fusion-public-fixture-key").unwrap();
@@ -172,6 +193,33 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
                         && item["output"] == "PUBLIC COMPLETED EXTERNAL TOOL RESULT"),
                     old_standalone_id: body["input"].as_array().unwrap().iter().any(|item| item["id"] == "fixture-standalone-output-a"),
                 });
+                if tool_refusal {
+                    let tool_outputs = body["input"].as_array().unwrap().iter()
+                        .filter(|item| item["type"] == "function_call_output" &&
+                            item["call_id"].as_str().is_some_and(|id| id.starts_with("fixture-stage-"))).count();
+                    if tool_outputs == 30 && headers["chatgpt-account-id"] == "chatgpt-a" {
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{
+                            "type":"usage_limit_reached", "resets_at":crate::now()+3600
+                        }}))).into_response();
+                    }
+                    if tool_outputs < 32 {
+                        let stage = tool_outputs + 1;
+                        let items = vec![
+                            json!({"type":"reasoning","id":format!("fixture-reasoning-{stage}"),"summary":[],
+                                "encrypted_content":format!("FIXTURE_REASONING_{}_{stage}", headers["chatgpt-account-id"].to_str().unwrap())}),
+                            json!({"type":"function_call","id":format!("fixture-tool-{stage}"),
+                                "call_id":format!("fixture-stage-{stage}"),"name":"fusion_fixture_append",
+                                "arguments":json!({"stage":stage}).to_string(),"status":"completed"}),
+                        ];
+                        return ([("content-type","text/event-stream")], fixture_events(n, items)).into_response();
+                    }
+                    assert_eq!(headers["chatgpt-account-id"], "chatgpt-b");
+                    assert!(!body.to_string().contains("FIXTURE_REASONING_chatgpt-a_"));
+                    return ([("content-type","text/event-stream")], fixture_events(n, vec![
+                        json!({"type":"message","id":"fixture-tool-final","role":"assistant","status":"completed",
+                            "content":[{"type":"output_text","text":"All public fixture stages finished."}]}),
+                    ])).into_response();
+                }
                 if refuse_upstream.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
                     return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{
@@ -195,10 +243,17 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
             if parts.method == http::Method::POST && parts.uri.path() == "/v1/responses" {
                 let parsed: Value = serde_json::from_slice(&body).unwrap();
                 let metadata: Value = serde_json::from_str(parts.headers["x-codex-turn-metadata"].to_str().unwrap()).unwrap();
-                observed.lock().unwrap().push(json!({"portable":portable::project(&parsed).is_some(),
-                    "previousResponseId":!parsed["previous_response_id"].is_null(),"conversation":!parsed["conversation"].is_null(),
-                    "turn":metadata["turn_id"],"input":parsed["input"].as_array().map(|items|items.iter().map(|item|json!({
-                        "type":item["type"],"role":item["role"],"contentTypes":item["content"].as_array().map(|parts|parts.iter().map(|p|p["type"].clone()).collect::<Vec<_>>())})).collect::<Vec<_>>())}));
+                let tail: Vec<_> = parsed["input"].as_array().into_iter().flatten().rev().take(4).map(|item| json!({
+                    "keys":item.as_object().map(|item| item.keys().collect::<Vec<_>>()),
+                    "type":item["type"],"role":item["role"],
+                    "encryptedArgs": if item["encrypted_function_args"].is_null() { "absent" }
+                        else if item["encrypted_function_args"].as_array().is_some_and(Vec::is_empty) { "empty" } else { "present" },
+                    "encryptedContent":!item["encrypted_content"].is_null(),
+                    "outputTypes":item["output"].as_array().map(|parts|parts.iter().map(|p|p["type"].clone()).collect::<Vec<_>>())
+                })).collect();
+                observed.lock().unwrap().push(json!({"portable":format!("{:?}",portable::check(&parsed)),
+                    "previousResponseId":!parsed["previous_response_id"].is_null(),
+                    "tail":tail,"nativeTurn":metadata["turn_id"].is_string()}));
             }
             let mut headers = parts.headers; headers.remove(http::header::HOST); headers.remove(http::header::CONNECTION);
             let Ok(response) = reqwest::Client::builder().no_proxy().build().unwrap()
@@ -235,10 +290,33 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
     assert_eq!(auth["authMethod"], "chatgpt");
     let rates = native.call("account/rateLimits/read", json!({})).await;
     assert_eq!(rates["rateLimits"]["primary"]["usedPercent"], 100, "personal fixture is exhausted while pool subscriptions remain independent");
-    let created = native.call("thread/start", json!({"cwd":root.path(),"model":"gpt-6.1-sol","approvalPolicy":"never","sandbox":"read-only"})).await;
+    let mut params = json!({"cwd":root.path(),"model":"gpt-6.1-sol","approvalPolicy":"never","sandbox":"read-only"});
+    let effects = root.path().join("fixture-effects.txt");
+    if tool_refusal {
+        params["dynamicTools"] = json!([{"type":"function","name":"fusion_fixture_append",
+            "description":"Append a public fixture stage to the temporary file.",
+            "inputSchema":{"type":"object","properties":{"stage":{"type":"integer"}},"required":["stage"]}}]);
+        native.tool_fixture = Some(effects.clone());
+    }
+    let created = native.call("thread/start", params).await;
     let thread = created["thread"]["id"].as_str().unwrap().to_owned();
     let first_turn = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Public fixture first turn. Reply only."}]})).await;
-    native.completed(&thread, first_turn["turn"]["id"].as_str().unwrap(), "first A", None).await;
+    native.completed(&thread, first_turn["turn"]["id"].as_str().unwrap(), "first A", Some(&inbound)).await;
+    if tool_refusal {
+        let effects: Vec<_> = std::fs::read_to_string(effects).unwrap().lines()
+            .map(|line| line.parse::<u64>().unwrap()).collect();
+        assert_eq!(effects, (1..=32).collect::<Vec<_>>());
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 34);
+        assert!(requests[..31].iter().all(|request| request.account == "chatgpt-a" && request.thread == thread));
+        assert!(requests[31..].iter().all(|request| request.account == "chatgpt-b" && request.thread == thread));
+        assert_eq!(accounts.store.binding(&binding_key("thread", &thread)).unwrap().as_deref(), Some("b"));
+        assert_eq!(std::fs::read(root.path().join("auth.json")).unwrap(), login);
+        native.close().await;
+        gateway.stop().await;
+        proxy_task.abort(); up.abort(); auxiliary_task.abort();
+        return;
+    }
     assert_eq!(seen.lock().unwrap().len(), 1, "first native turn sends exactly once");
     assert_eq!(seen.lock().unwrap()[0].account, "chatgpt-a");
     if local_compaction {
@@ -335,4 +413,11 @@ async fn actual_native_same_thread_rolls_from_exhausted_a_to_b_without_foreign_r
         RolloverScenario::QuotaRefusal, RolloverScenario::LowReserve] {
         native_rollover_scenario(Path::new(&engine), scenario).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Use the verified desktop binary and an isolated tool and upstream"]
+async fn actual_native_tool_task_continues_in_same_turn_after_quota_refusal() {
+    let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("verified desktop engine");
+    native_rollover_scenario(Path::new(&engine), RolloverScenario::ToolQuotaRefusal).await;
 }

@@ -615,6 +615,27 @@ test('request log defaults to conversations and folds successful system diagnost
   await expect(page.getByRole('button', { name: /通知中心/ })).toHaveAttribute('aria-label', '通知中心，0 条未读');
 });
 
+test('request log shows the accounts and result of a completed tool-step handover', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const state = (window as any).fixture;
+    state.accounts.push({ ...state.accounts[0], id: 'fixture-b', email: 'second@example.test' });
+    state.logs = [{
+      ...state.logs[0], operation: 'responses', account: 'fixture-b',
+      diagnostic: { appVersion: '1.0.28', upstreamStatus: 200, responseType: 'sse',
+        failureStage: null, proxySource: 'windows_static_configured', routing: 'completed_tool_step',
+        rollover: { fromAccount: 'fixture-a', toAccount: 'fixture-b', reason: 'quota_refusal',
+          attempts: 2, elapsedMs: 430, completed: true } },
+    }];
+  });
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  await page.getByText('诊断详情', { exact: true }).click();
+  const details = page.locator('.log-details').filter({ hasText: '诊断详情' });
+  await expect(details).toContainText('原账号 fixture@example.test · 接力账号 second@example.test');
+  await expect(details).toContainText('原账号明确拒绝额度，已由备用账号接续');
+  await expect(details).toContainText('工具结果齐全，可在原聊天继续下一步');
+});
+
 test('active request cancellation targets one request and waits for confirmation', async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => {

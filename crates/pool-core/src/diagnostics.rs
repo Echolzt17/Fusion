@@ -183,6 +183,8 @@ pub struct RequestDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollover: Option<AccountRollover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<fusion_report_protocol::FailureDetails>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<fusion_report_protocol::Execution>,
@@ -199,10 +201,32 @@ pub struct RequestDiagnostic {
     /// Selected configuration for this request, not proof of the proxy's outbound route.
     pub proxy_source: ProxySource,
 }
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRollover {
+    pub from_account: String,
+    pub to_account: String,
+    pub reason: RolloverReason,
+    pub attempts: usize,
+    pub elapsed_ms: u64,
+    pub completed: bool,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RolloverReason {
+    LowQuota,
+    AccountUnavailable,
+    AuthorizationUnavailable,
+    QuotaRefusal,
+    AuthorizationRefusal,
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutingDecision {
     Portable,
+    CompletedToolStep,
     BoundTurn,
     MissingChatIdentity,
     ServerReference,

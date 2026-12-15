@@ -108,7 +108,7 @@ async fn in_flight_turn_excludes_competing_stages_until_quota_rollover_finishes(
 }
 
 #[tokio::test]
-async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_backup() {
+async fn completed_tool_quota_refusal_continues_on_backup_in_same_turn() {
     let (_dir, accounts) = fixture();
     add(&accounts, "a");
     add(&accounts, "b");
@@ -134,13 +134,13 @@ async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_ba
                 let output = json!([{"type":"function_call","name":"fixture_tool","call_id":"call-fixture","arguments":"{}"}]);
                 return ([("content-type", "text/event-stream")], completed(output)).into_response();
             }
-            if v["input"] == continuation {
+            if v["input"] == continuation && account == "chatgpt-a" {
                 assert_eq!(account, "chatgpt-a");
                 return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], Json(json!({"error":{
                     "type":"usage_limit_reached", "resets_at":reset_at, "message":"private quota response marker"
                 }}))).into_response();
             }
-            assert_eq!(v["input"], next);
+            assert!(v["input"] == continuation || v["input"] == next);
             assert_eq!(account, "chatgpt-b");
             ([("content-type", "text/event-stream")], completed(json!([]))).into_response()
         }
@@ -157,28 +157,24 @@ async fn tool_round_quota_refusal_keeps_its_owner_and_next_readable_turn_uses_ba
     assert_eq!(initial.status(), StatusCode::OK);
     initial.bytes().await.unwrap();
     let refusal = send(continuation.clone(), "initial-turn").await.unwrap();
-    assert_eq!(refusal.status(), StatusCode::CONFLICT);
-    let advice = refusal.text().await.unwrap();
-    assert!(!advice.contains("private quota response marker"));
-    assert!(advice.contains("新的用户消息"));
+    assert_eq!(refusal.status(), StatusCode::OK);
+    refusal.bytes().await.unwrap();
     let logs = accounts.store.logs().unwrap();
-    let rejected = logs.iter().find(|log| log.status == "upstream_rate_limited").unwrap();
-    let diagnostic = rejected.diagnostic.as_ref().unwrap();
-    assert_eq!(diagnostic.upstream_status, Some(429));
-    assert_eq!(diagnostic.execution.as_ref().unwrap().local_http_status, Some(409));
-    assert_eq!(accounts.store.binding(&binding_key("turn", "initial-turn")).unwrap().as_deref(), Some("a"));
+    let rollover = logs.iter().find_map(|log| log.diagnostic.as_ref()?.rollover.as_ref()).unwrap();
+    assert!(rollover.completed);
+    assert_eq!((&*rollover.from_account, &*rollover.to_account, rollover.attempts), ("a", "b", 2));
+    assert_eq!(accounts.store.binding(&binding_key("turn", "initial-turn")).unwrap().as_deref(), Some("b"));
     let cooldown = accounts.store.account("a").unwrap().cooldown_until;
     assert!(cooldown >= reset_at);
     accounts.mark_failure("a", 429, 60).await.unwrap();
     assert_eq!(accounts.store.account("a").unwrap().cooldown_until, cooldown);
 
     let blocked = send(continuation, "initial-turn").await.unwrap();
-    assert_eq!(blocked.status(), StatusCode::CONFLICT);
-    assert!(blocked.text().await.unwrap().contains("新的用户消息"));
+    assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
     let routed = send(next, "next-turn").await.unwrap();
     assert_eq!(routed.status(), StatusCode::OK);
     routed.bytes().await.unwrap();
-    assert_eq!(*seen.lock().unwrap(), ["chatgpt-a", "chatgpt-a", "chatgpt-b"]);
+    assert_eq!(*seen.lock().unwrap(), ["chatgpt-a", "chatgpt-a", "chatgpt-b", "chatgpt-b"]);
     assert_eq!(accounts.store.binding(&binding_key("thread", "tool-quota-chat")).unwrap().as_deref(), Some("b"));
     assert!(!serde_json::to_string(&accounts.store.logs().unwrap()).unwrap().contains("private quota response marker"));
     gw.abort();
@@ -768,4 +764,162 @@ async fn replay_guard_cancelled_queued_turn_can_be_sent_once_after_capacity_reco
     retried.bytes().await.unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     gateway.abort(); up.abort();
+}
+
+#[tokio::test]
+async fn completed_parallel_tools_continue_after_sse_refusal_and_second_account_rejection() {
+    let (_dir, accounts) = fixture();
+    for id in ["a", "b", "c"] { add(&accounts, id); }
+    let history = json!([
+        {"role":"user","content":"public parallel fixture"},
+        {"type":"function_call","call_id":"one","name":"write","arguments":"{}"},
+        {"type":"function_call","call_id":"two","name":"read","arguments":"{}"},
+        {"type":"function_call_output","call_id":"two","output":"already read"},
+        {"type":"function_call_output","call_id":"one","output":"already written"}
+    ]);
+    let chat = binding_key("thread", "parallel-fixture");
+    let task = binding_key("turn", "parallel-task");
+    accounts.store.bind_many(&[chat.clone(),task.clone()],"a").unwrap();
+    let seen = Arc::new(StdMutex::new(Vec::new()));
+    let captured = seen.clone();
+    let first = history.clone();
+    let store = accounts.store.clone();
+    let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap, Json(v): Json<Value>| {
+        let (captured, first, store, chat, task) = (captured.clone(), first.clone(), store.clone(), chat.clone(), task.clone());
+        async move {
+            let id = h["chatgpt-account-id"].to_str().unwrap();
+            captured.lock().unwrap().push(id.to_owned());
+            assert_eq!(v["input"], first);
+            assert_eq!(store.binding(&chat).unwrap().as_deref(), Some("a"));
+            assert_eq!(store.binding(&task).unwrap().as_deref(), Some("a"));
+            match id {
+                "chatgpt-a" => ([("content-type","text/event-stream")], format!("data: {}\n\ndata: {}\n\n",
+                    json!({"type":"response.created","response":{"id":"refused-attempt","output":[]}}),
+                    json!({"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}})
+                )).into_response(),
+                "chatgpt-b" => (StatusCode::UNAUTHORIZED,
+                    Json(json!({"error":{"code":"token_expired"}}))).into_response(),
+                "chatgpt-c" => ([("content-type","text/event-stream")], completed(json!([]))).into_response(),
+                _ => panic!("unexpected fixture account"),
+            }
+        }
+    }))).await;
+    let ctx = ctx(accounts.clone(), upstream);
+    ctx.scheduler.select_account(Some("b".into())).unwrap();
+    let (base, gw) = serve(router(ctx)).await;
+    let response = reqwest::Client::new().post(format!("{base}/v1/responses")).bearer_auth("test-key")
+        .header("x-codex-turn-metadata", turn("parallel-fixture", "parallel-task"))
+        .json(&json!({"input":history})).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.bytes().await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["chatgpt-a","chatgpt-b","chatgpt-c"]);
+    assert_eq!(accounts.store.binding(&binding_key("turn","parallel-task")).unwrap().as_deref(), Some("c"));
+    assert!(accounts.store.binding(&binding_key("response","refused-attempt")).unwrap().is_none());
+    assert!(accounts.store.account("a").unwrap().cooldown_until > crate::now());
+    assert_eq!(accounts.store.account("b").unwrap().state, "reauth");
+    gw.abort(); up.abort();
+}
+
+#[tokio::test]
+async fn exhausted_account_after_business_header_or_event_is_skipped_at_next_tool_step() {
+    for signal in ["header", "event", "other_meter"] {
+        let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let captured = seen.clone();
+        let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap, Json(v): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                let id = h["chatgpt-account-id"].to_str().unwrap();
+                captured.lock().unwrap().push(id.to_owned());
+                if !portable::is_tool_step(&v) {
+                    let call = json!({"type":"function_call","call_id":"x","name":"read","arguments":"{}"});
+                    let mut headers = HeaderMap::new();
+                    headers.insert("content-type", "text/event-stream".parse().unwrap());
+                    let reset = crate::now() + 3600;
+                    let event = if signal == "header" {
+                        headers.insert("x-codex-primary-used-percent","100".parse().unwrap());
+                        headers.insert("x-codex-primary-window-minutes","300".parse().unwrap());
+                        headers.insert("x-codex-primary-reset-at",reset.to_string().parse().unwrap());
+                        String::new()
+                    } else {
+                        let tag = if signal == "event" { "codex" } else { "other" };
+                        format!("data: {}\n\n", json!({"type":"codex.rate_limits","limit_name":tag,
+                            "rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"reset_at":reset}}}))
+                    };
+                    let done = json!({"type":"response.completed","response":{"id":"previous-tool-model-step",
+                        "status":"completed","output":[call]}});
+                    return (headers, format!("{event}data: {done}\n\n"));
+                }
+                assert!(v["previous_response_id"].is_null());
+                assert_eq!(v["input"].as_array().unwrap().len(), 3);
+                (HeaderMap::new(), completed(json!([])))
+            }
+        }))).await;
+        let ctx = ctx(accounts.clone(), upstream);
+        ctx.scheduler.select_account(Some("a".into())).unwrap();
+        let (base, gw) = serve(router(ctx)).await;
+        let client = reqwest::Client::new();
+        let user = json!({"role":"user","content":"public task"});
+        let first = client.post(format!("{base}/v1/responses")).bearer_auth("test-key")
+            .header("x-codex-turn-metadata", turn("quota-signals","the-turn"))
+            .json(&json!({"input":[user]})).send().await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        first.bytes().await.unwrap();
+        let step = if signal == "event" {
+            // The B request must contain the original user step and the tool call
+            // from Fusion's verified, in-memory checkpoint.
+            json!({"previous_response_id":"previous-tool-model-step","input":[
+                {"type":"function_call_output","call_id":"x","output":"already done"}
+            ]})
+        } else {
+            json!({"input":[user,
+                {"type":"function_call","call_id":"x","name":"read","arguments":"{}"},
+                {"type":"function_call_output","call_id":"x","output":"already done"}
+            ]})
+        };
+        let second = client.post(format!("{base}/v1/responses")).bearer_auth("test-key")
+            .header("x-codex-turn-metadata", turn("quota-signals","the-turn"))
+            .json(&step).send().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        second.bytes().await.unwrap();
+        let expected = if signal == "other_meter" { "chatgpt-a" } else { "chatgpt-b" };
+        assert_eq!(*seen.lock().unwrap(), ["chatgpt-a",expected], "{signal}");
+        gw.abort(); up.abort();
+    }
+}
+
+#[tokio::test]
+async fn output_before_quota_error_preserves_owner_and_blocks_changed_body_replay() {
+    for output in [
+        json!({"type":"response.output_text.delta","delta":"public partial output"}),
+        json!({"type":"response.output_item.added","item":{"type":"function_call","name":"write","call_id":"x"}}),
+    ] {
+        let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let captured = seen.clone();
+        let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap| {
+            let (captured, output) = (captured.clone(), output.clone());
+            async move {
+                captured.lock().unwrap().push(h["chatgpt-account-id"].to_str().unwrap().to_owned());
+                ([("content-type","text/event-stream")], format!(
+                    "data: {output}\n\ndata: {}\n\n",
+                    json!({"type":"error","code":"usage_limit_reached"})))
+            }
+        }))).await;
+        let ctx = ctx(accounts.clone(), upstream);
+        ctx.scheduler.select_account(Some("a".into())).unwrap();
+        let (base, gw) = serve(router(ctx)).await;
+        let client = reqwest::Client::new();
+        let send = |message| client.post(format!("{base}/v1/responses")).bearer_auth("test-key")
+            .header("x-codex-turn-metadata", turn("output-guard", "active-turn"))
+            .json(&json!({"input":message,"stream":true})).send();
+        let first = send("public original task").await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        first.bytes().await.unwrap();
+        let second = send("same turn with an altered body").await.unwrap();
+        assert_eq!(second.status(), StatusCode::CONFLICT);
+        assert_eq!(*seen.lock().unwrap(), ["chatgpt-a"]);
+        assert_eq!(accounts.store.binding(&binding_key("turn","active-turn")).unwrap().as_deref(), Some("a"));
+        gw.abort(); up.abort();
+    }
 }

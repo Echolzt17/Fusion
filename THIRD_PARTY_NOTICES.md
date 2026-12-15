@@ -9,6 +9,9 @@
 - 项目：Cockpit Tools
 - 作者：jlcodes99 / jlcodes
 - 固定参考版本：v1.3.75
+- Codex 工具续轮接力另参考 v1.6.1（`3b8ad24d63a8f141fc6739b007a1ac663453a84b`）的原生网关上下文重建、工具结果配对、发送前失败识别和订阅额度信号。Fusion 独立实现，并将检查点限制在本机内存，同时保留原账号对密文与远端资源的归属。
+- 固定上游实现见 [上下文重建](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.1/src-tauri/src/modules/codex_native_api/identity_rebuild.rs)、[账号改选](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.1/src-tauri/src/modules/codex_native_api/mapping.rs)、[流前拒绝](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.1/src-tauri/src/modules/codex_native_api/bootstrap.rs) 和 [额度信号](https://github.com/jlcodes99/cockpit-tools/blob/v1.6.1/src-tauri/src/modules/codex_native_api/rate_limits.rs)。
+
 - 仓库：https://github.com/jlcodes99/cockpit-tools
 - OAuth 参考：https://github.com/jlcodes99/cockpit-tools/blob/v1.3.75/src-tauri/src/modules/codex_oauth.rs
 - 网关参考：https://github.com/jlcodes99/cockpit-tools/blob/v1.3.75/src-tauri/src/modules/codex_local_access.rs

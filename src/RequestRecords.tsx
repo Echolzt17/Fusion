@@ -113,7 +113,7 @@ export function RequestRecords({ accounts, index, indexError, selection: control
         {indexError && <p role="alert">对话目录读取失败或超时，保留上次目录与累计</p>}
         {error && <p role="alert">{error}</p>}
         {page.items.length===0 && <p className="pool-empty">{loading?'正在读取请求记录…':'当前范围与筛选下暂无记录'}</p>}
-        <div className="record-list" aria-busy={loading}>{page.items.map(log=><RequestDetail key={log.id} log={log} account={accountName(log.account)} showConversation={!system && scope==='all'} system={system}/>)}</div>
+        <div className="record-list" aria-busy={loading}>{page.items.map(log=><RequestDetail key={log.id} log={log} account={accountName(log.account)} fromAccount={log.diagnostic?.rollover ? accountName(log.diagnostic.rollover.fromAccount) : undefined} showConversation={!system && scope==='all'} system={system}/>)}</div>
         <div className="request-pagination"><button disabled={cursors.length===1||loading} onClick={()=>setCursors(c=>c.slice(0,-1))}>上一页</button><span>明细保留最近 2000 条<br/>长期累计不随清理减少</span><button disabled={!page.nextCursor||loading} onClick={()=>setCursors(c=>[...c,page.nextCursor])}>下一页</button></div>
         <p className="pool-note">{system?'仅显示本机模型目录检查及诊断。':'仅统计经过账号池的请求；缺失用量不计为零。模型筛选匹配请求模型或返回模型。缓存包含在输入中，推理包含在输出中。'}</p>
       </div>
@@ -121,7 +121,7 @@ export function RequestRecords({ accounts, index, indexError, selection: control
   </div>;
 }
 
-function RequestDetail({ log, account, showConversation, system }: { log: Log; account: string; showConversation: boolean; system: boolean }) {
+function RequestDetail({ log, account, fromAccount, showConversation, system }: { log: Log; account: string; fromAccount?: string; showConversation: boolean; system: boolean }) {
   const result = log.status === 'success' ? '成功' : requestStatusName(log.status, log.diagnostic?.failureStage);
   return <article className="log">
     <div className="log-top"><strong>{operationName[log.operation]||log.operation}</strong><span className={'badge '+(log.status==='success'?'':['cancelled','service_stopped'].includes(log.status)?'neutral':'warning')}>{result}</span></div>
@@ -129,6 +129,6 @@ function RequestDetail({ log, account, showConversation, system }: { log: Log; a
     <div className="record-time"><time>{log.startedAt != null ? date(log.startedAt) : '开始时间未知'}</time><span>{number(log.elapsedMs)} ms</span></div>
     <div className="record-detail-groups"><details className="log-details"><summary>基本信息</summary><dl><dt>执行结果</dt><dd>{result}</dd><dt>开始时间</dt><dd>{log.startedAt != null ? date(log.startedAt) : '未知'}</dd><dt>记录时间</dt><dd>{date(log.at*1000)}</dd><dt>耗时</dt><dd>{number(log.elapsedMs)} ms</dd>{!system && <><dt>请求模型</dt><dd>{log.requestedModel || '未知'}</dd><dt>返回模型</dt><dd>{log.responseModel || '未提供'}</dd><dt>使用账号</dt><dd>{account}</dd></>}</dl></details>
     {!system && <details className="log-details"><summary>用量信息</summary><dl>{[['总 Token',log.usage?.totalTokens],['输入 Token',log.usage?.inputTokens],['输出 Token',log.usage?.outputTokens],['缓存输入',log.usage?.cachedTokens],['推理输出',log.usage?.reasoningTokens]].map(([label,value])=><div className="record-field" key={label}><dt>{label}</dt><dd>{typeof value==='number'?number(value):'未提供'}</dd></div>)}</dl><p className="subtle">{!log.usage?'用量未知':log.usage.cachedTokens==null || log.usage.reasoningTokens==null?'基础用量已提供，缓存或推理明细未完整提供':'已提供当前采集的全部用量字段'}。缓存属于输入，推理属于输出，不重复相加。</p></details>}
-    <details className="log-details"><summary>诊断详情</summary>{log.advice && <p>{log.advice}</p>}<LogDiagnostic log={log}/><small>请求 {log.id}</small></details></div>
+    <details className="log-details"><summary>诊断详情</summary>{log.advice && <p>{log.advice}</p>}{fromAccount && <p>原账号 {fromAccount} · 接力账号 {account}</p>}<LogDiagnostic log={log}/><small>请求 {log.id}</small></details></div>
   </article>;
 }
