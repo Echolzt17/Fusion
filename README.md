@@ -6,11 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.28 · Windows 10 / 11 x64**
+**当前版本：1.0.29 · Windows 10 / 11 x64**
 
-[下载 v1.0.28 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.28/Fusion_1.0.28_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.28) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.29 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.29/Fusion_1.0.29_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.29) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.29 的修复
+
+修复启动账号池时的 Codex 内核版本检查超时。检查最多等待 30 秒，内核正常返回版本后立即继续。
 
 ## v1.0.28 的改进
 

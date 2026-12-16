@@ -11,6 +11,8 @@ use std::{
 pub(crate) mod probe;
 const PROBE_REVISION: u32 = 3;
 const CERTIFICATE: &str = "native_protocol_certificate";
+// A fresh Store engine copy can take several seconds to load on Windows.
+const ENGINE_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientVersion {
@@ -108,7 +110,7 @@ fn read_engine_version(executable: &Path) -> Result<String> {
     let root = tempfile::tempdir().map_err(|_| "无法创建客户端检查临时目录")?;
     let mut command = probe::isolated_command(executable, root.path());
     command.arg("--version");
-    let bytes = bounded_output(&mut command, Duration::from_secs(5))?;
+    let bytes = bounded_output(&mut command, ENGINE_VERSION_TIMEOUT)?;
     String::from_utf8(bytes)
         .ok()
         .map(|s| s.trim().to_owned())
@@ -395,8 +397,8 @@ fn bounded_output(command: &mut std::process::Command, timeout: Duration) -> Res
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            Ok(None) => "版本检查超时",
-            Err(_) => "无法读取检查进程状态",
+            Ok(None) => format!("版本检查超时（等待 {} 秒）", timeout.as_secs_f64()),
+            Err(_) => "无法读取检查进程状态".into(),
         };
         let _ = child.kill();
         let _ = child.wait();
@@ -464,6 +466,22 @@ mod tests {
             client.engine = invalid.map(str::to_owned);
             assert!(client.catalog_version().is_err());
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn version_probe_accepts_valid_output_after_the_old_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let helper = PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut command = probe::isolated_command(&helper, root.path());
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Milliseconds 5500; [Console]::WriteLine('codex-cli 0.178.0-alpha.5')",
+        ]);
+        let bytes = bounded_output(&mut command, ENGINE_VERSION_TIMEOUT).unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap().trim(), "codex-cli 0.178.0-alpha.5");
     }
     #[cfg(windows)]
     #[test]
