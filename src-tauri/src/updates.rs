@@ -682,6 +682,7 @@ async fn install(app: &tauri::AppHandle, updates: &Updates, manifest: Value, mut
     if a.oauth.active() { return Err("请先完成或取消浏览器登录，再重试更新".into()); }
     if a.claude_login.active() {return Err("请先完成或取消 Claude 登录，再重试更新".into());}
     let _network_checks = a.network.pause_background_checks();
+    a.workbench.pause_for_shutdown();
     let _work = updates.work.clone().write_owned().await;
     if a.oauth.active() { return Err("请先完成或取消浏览器登录，再重试更新".into()); }
     if a.claude_login.active() {return Err("请先完成或取消 Claude 登录，再重试更新".into());}

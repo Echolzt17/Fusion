@@ -1,5 +1,11 @@
 # 来源与第三方说明
 
+## 个人工作台
+
+- 目录遍历依赖 [BurntSushi/walkdir 2.5.0](https://github.com/BurntSushi/walkdir/tree/2.5.0)，许可证为 MIT 或 Unlicense。
+- Excel 写入依赖 [jmcnamara/rust_xlsxwriter 0.106.0](https://crates.io/crates/rust_xlsxwriter/0.106.0)，许可证为 MIT 或 Apache-2.0。其 XLSX 容器和报表读取测试使用 [zip 9.9.0](https://crates.io/crates/zip/9.9.0)，许可证为 MIT。
+- 遍历时排除目录、按内容校验去重和保存发现进度分别参考 [fd](https://github.com/sharkdp/fd/blob/v10.5.2/src/walk.rs)、[Czkawka](https://github.com/qarmin/czkawka/blob/69f2ea7aecddce0a5d327046117f98bfe24fe504/czkawka_core/src/tools/duplicate/core.rs) 及 [Spacedrive](https://github.com/spacedriveapp/spacedrive/blob/d733f63f8723766287e6eb60eb90029fc29cec5a/.tasks/core/INDEX-005-indexer-rules-engine.md) 的设计。工作台代码按 Fusion 接口独立实现。
+
 ## 内置专用网络内核
 
 随包分发未经修改的 MetaCubeX/mihomo v1.19.33 Windows amd64-compatible 独立可执行文件，许可证为 GNU GPL v3；许可全文随 `network-kernel/LICENSE` 及生成的第三方许可材料交付。固定版本、官方分发来源、归档及可执行文件摘要见 `resources/network-kernel/manifest.json`。对应源码：https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.33.zip 。Fusion 通过本机代理及控制接口与独立进程通信，没有把内核源码复制或链接到 Rust 模块，也不修改其二进制；独立进程形式不免除该内核的分发许可要求。内核不从运行时配置指定位置下载或自行升级。
@@ -82,6 +88,8 @@
 
 - Copyright - 2026 LilaRest (Lila Rest)：https://uiverse.io/LilaRest/soft-baboon-75 。原始 HTML/CSS 固定参考 uiverse-io/galaxy `adbd2adde0a299a3956ea288fb444ec01891ca41` 的 `Radio-buttons/LilaRest_soft-baboon-75.html`；保留玻璃槽内外层、圆形选项、圆球的选中/未选中位移、阴影和 `800ms cubic-bezier(1,-0.4,0,1.4)`。按两个真实分类同比缩小几何尺寸和位移，中文名称独立排版，适配主题和减少动态效果。
 - Copyright - 2026 ashif_6672 (Ashif)：https://uiverse.io/ashif_6672/nice-warthog-84 。原始 HTML/CSS 由用户于 2026-10-30 提供；保留父子连接线、文件夹图标开合、`grid-template-rows 0.3s ease-in-out` 展开及 `background-color 0.2s` 反馈。改为 React 动态分类，展开按钮和查看范围按钮分离，增加键盘焦点、闭合节点 inert 及减少动态效果，颜色和尺寸适配 Fusion。没有使用早先误认的 dovatgabriel 卡组。
+
+个人工作台按钮由 barisdogansutcu 创作，Copyright (c) 2023 Uiverse.io，MIT。采用原图标、黄色胶囊和图文位移动效，适配中文开关及减少动态效果。源代码固定为 [big-moose-69](https://github.com/uiverse-io/galaxy/blob/adbd2adde0a299a3956ea288fb444ec01891ca41/Buttons/barisdogansutcu_big-moose-69.html)，沿用下方 MIT 许可。
 
 通知中心组件（2026-10-30 获取并本地移植，沿用下方 MIT 许可）：
 

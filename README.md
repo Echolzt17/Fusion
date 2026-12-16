@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.29 · Windows 10 / 11 x64**
+**当前版本：1.0.30 · Windows 10 / 11 x64**
 
-[下载 v1.0.29 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.29/Fusion_1.0.29_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.29) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.30 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.30/Fusion_1.0.30_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.30) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.30 新增个人工作台
+
+- 点击顶栏更新按钮左侧的「工作台」，侧栏会收起。点击同一位置的「返回」，回到刚才的页面并保留筛选和滚动位置。
+- 按月整理项目、样片和返工记录，选择交付版本，导出 Excel 月报或归档文件夹。
+- 打开工作台不会自动扫描。可先在「调整范围」选择要查找的目录，再点「开始扫描」。默认范围是可访问的本地磁盘。扫描可以暂停和继续。
 
 ## v1.0.29 的修复
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -30,6 +30,8 @@ import { ErrorReport } from './ErrorReport';
 import { UsageDashboard, type DashboardUsage } from './UsageDashboard';
 import { NetworkCards } from './NetworkCards';
 import { LocalProjectsCard } from './LocalProjectsCard';
+import { PersonalWorkbench } from './PersonalWorkbench';
+import { WorkbenchToggle } from './workbench/WorkbenchToggle';
 import { PricingCards, usePricing } from './PricingCards';
 import { WorkspaceSwitcher, ApiWorkspace, type ClientId, type WorkspaceView, type ClientStatus } from './ClientWorkspace';
 
@@ -43,7 +45,13 @@ type Connection = { mode: 'off' | 'on' | 'enabling' | 'closing' | 'recovery_requ
 const labels: Record<string, string> = { ready: '可用', paused: '已暂停', reauth: '需重新授权', deleting: '移除未完成，请重试移除', success: '成功', cancelled: '已取消', stream_interrupted: '流中断', upstream_rate_limited: '账号限流', account_unavailable: '账号不可用' };
 const date = (n: number) => new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
 const num = (n: number) => n.toLocaleString('zh-CN');
-function Icon({ name }: { name: 'power' | 'grid' | 'activity' | 'server' | 'plus' | 'arrow' }) {
+const navigation = [
+  ['accounts', 'grid', '账号控制台'],
+  ['service', 'server', '连接与设置'],
+  ['logs', 'activity', '请求日志'],
+] as const;
+
+function Icon({ name }: { name: typeof navigation[number][1] | 'power' | 'plus' | 'arrow' }) {
   const paths = { power: 'M12 3v9M6.3 5.8a8 8 0 1 0 11.4 0', grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z', activity: 'M2 12h4l3-8 6 16 3-8h4', server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1', plus: 'M12 4v16M4 12h16', arrow: 'M5 12h14M13 6l6 6-6 6' };
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
@@ -54,7 +62,21 @@ function App() {
   const notify = useCallback((notice: { text: string; error: boolean }) => inbox.push({ title: notice.error ? '操作未完成' : notice.text.split(/[。；\n]/)[0].slice(0, 40), message: notice.text, level: notice.error ? 'error' : 'success' }), [inbox]);
   const [dark, setDark] = useState(() => { try { const saved = localStorage.getItem('pool-theme'); return saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches; } catch { return true; } });
   useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; try { localStorage.setItem('pool-theme', dark ? 'dark' : 'light'); } catch {} }, [dark]);
-  const [page, setPage] = useState<'accounts' | 'service' | 'logs'>('accounts');
+  const [page, setPage] = useState<typeof navigation[number][0]>('accounts');
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const visiblePage = workbenchOpen ? null : page;
+  const consoleScroll = useRef<number | null>(null);
+  function toggleWorkbench() {
+    if (!workbenchOpen) consoleScroll.current = window.scrollY;
+    setWorkbenchOpen(open => !open);
+  }
+  useLayoutEffect(() => {
+    if (workbenchOpen) window.scrollTo(0, 0);
+    else if (consoleScroll.current !== null) {
+      window.scrollTo(0, consoleScroll.current);
+      consoleScroll.current = null;
+    }
+  }, [workbenchOpen]);
   const [workspace, setWorkspace] = useState<WorkspaceView>('codex');
   const [apiClient, setApiClient] = useState<ClientId>('codex');
   const [apiStatuses, setApiStatuses] = useState<ClientStatus[]>([]);
@@ -64,7 +86,7 @@ function App() {
   const acceptClaudeStatus = useCallback((status: ClientStatus) => setApiStatuses(old => [...old.filter(s => s.client !== 'claudeCode'), status]), []);
   const client = workspace === 'api' ? apiClient : workspace;
   const showPool = workspace === 'codex';
-  const pageRef = useRef(page); pageRef.current = page;
+  const pageRef = useRef(visiblePage); pageRef.current = visiblePage;
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [settings, setSettings] = useState<Settings>({ port: 18765, concurrency: 4, fixedAccount: null, selectionPolicy: 'auto' });
   const schedulingRevision = useRef(0);
@@ -110,11 +132,11 @@ function App() {
     resetReads.current.set(id, pending); return pending;
   }
   useEffect(() => {
-    if (page !== 'accounts') return;
+    if (visiblePage !== 'accounts') return;
     // Query each account once when first shown, independently of local polling.
     // A slow/failing card query never holds the rest of the account information.
     for (const a of accounts) if (a.state !== 'reauth' && a.state !== 'deleting' && !resetChecked.current.has(a.id)) void loadResets(a.id);
-  }, [accounts, page]);
+  }, [accounts, visiblePage]);
 
   useEffect(() => {
     const conditions: { key: string; notice: NoticeInput }[] = [];
@@ -138,15 +160,15 @@ function App() {
     const listeners = [
       listen<string>('doubao-close-required', e => { setShutdown(null); inbox.push({title:'豆包窗口仍在使用',message:e.payload,level:'warning'}); }),
       listen<string | null>('desktop-warning', e => inbox.sync('desktop-widget', e.payload ? [{ key: 'widget', notice: { title: 'Codex 挂件不可用', message: e.payload, level: 'warning' } }] : [])),
-      listen('widget-close-pool', () => { setPage('service'); requestClose(); }),
-      listen('widget-open-console', () => setPage('accounts')),
-      listen('prepare-uninstall', () => { setPage('service'); requestClose(); }),
+      listen('widget-close-pool', () => { setWorkbenchOpen(false); setPage('service'); requestClose(); }),
+      listen('widget-open-console', () => { setWorkbenchOpen(false); setPage('accounts'); }),
+      listen('prepare-uninstall', () => { setWorkbenchOpen(false); setPage('service'); requestClose(); }),
       listen('start-complete', () => { setStartError(null); reader.current?.invalidate(); setConnection({mode:'on',configured:true,recoveryPending:true,reloadRequired:null,error:null,operation:null,phase:null,operationStartedAt:null}); inbox.push({ title: '账号池已启动', message: 'Codex 已完成重新启动，可以使用账号池。', level: 'success' }); refresh(); }),
       listen<string>('start-failed', e => { setStartError(e.payload); reader.current?.invalidate(); setConnection(c => ({...c,mode:c.configured?'recovery_required':'off',operation:'start',phase:'failed',error:e.payload})); }),
       listen('close-complete', () => { setStartError(null); reader.current?.invalidate(); setShutdown(null); setService(s=>({...s,running:false,draining:false,activeRequests:0})); setConnection({ mode:'off',configured:false,recoveryPending:false,operation:null,phase:null,operationStartedAt:null,error:null,reloadRequired:null }); inbox.push({ title: '账号池已关闭', message: '原接入已恢复，Codex 已关闭。继续池内旧聊天需重新启动账号池并保留原账号；改用官方账号时，请手动打开 Codex，新建聊天并带入任务摘要。', level: 'success' }); }),
       listen<{message: string; exitApp: boolean}>('close-failed', e => { setShutdown(null); setRetryTarget(e.payload.exitApp ? 'exit' : 'stop'); setConnection(c => ({ ...c, mode: 'recovery_required', operation: 'stop', phase: 'failed', error: e.payload.message })); }),
     ];
-    void invoke<boolean>('uninstall_requested').then(requested => { if (requested) { setPage('service'); requestClose(); } }).catch(() => {});
+    void invoke<boolean>('uninstall_requested').then(requested => { if (requested) { setWorkbenchOpen(false); setPage('service'); requestClose(); } }).catch(() => {});
     return () => { for (const listener of listeners) void listener.then(unlisten => unlisten()); };
   }, []);
   const reader = useRef<ReturnType<typeof createReadCoordinator> | null>(null);
@@ -167,7 +189,7 @@ function App() {
       { name: '生图兼容性', read: () => invoke<ImageCompatibility>('image_compatibility'), update: setImageCompatibility },
     ]);
   }, [inbox]);
-  useEffect(() => { refresh(); }, [page, refresh]);
+  useEffect(() => { if (visiblePage) refresh(); }, [visiblePage, refresh]);
   useEffect(() => {
     let disposed = false; let checking = false;
     invoke<Settings>('settings').then(s => { if (!disposed) setSettings(s); }).catch(e => notify({ text: String(e), error: true }));
@@ -258,14 +280,30 @@ function App() {
   const apiStateNames = { starting: 'API 正在启动', running: 'API 运行中', stopping: 'API 正在关闭', recoveryRequired: 'API 接入需要恢复', failed: 'API 操作未完成', off: 'API 已关闭' };
   return <div className="app">
     <WindowChrome />
-    <aside>
-      <nav className="sidebar-nav" aria-label="主导航">{([['accounts', 'grid', '账号控制台'], ['service', 'server', '连接与设置'], ['logs', 'activity', '请求日志']] as const).map(([id, icon, name]) => <button key={id} className={page === id ? 'selected' : ''} aria-label={name} aria-current={page === id ? 'page' : undefined} title={name} onClick={() => setPage(id)}><Icon name={icon} />{name}{id === 'accounts' && <em>{workspace === 'doubao' ? doubaoStatus.count : workspace === 'claudeCode' ? claudeAccountCount : accounts.length}</em>}</button>)}</nav>
+    {!workbenchOpen && <aside>
+      <nav className="sidebar-nav" aria-label="主导航">
+        {navigation.map(([id, icon, name]) => <button key={id} className={page === id ? 'selected' : ''} aria-label={name}
+          aria-current={page === id ? 'page' : undefined} title={name} onClick={() => setPage(id)}>
+          <Icon name={icon} />{name}{id === 'accounts' && <em>{workspace === 'doubao' ? doubaoStatus.count : workspace === 'claudeCode' ? claudeAccountCount : accounts.length}</em>}
+        </button>)}
+      </nav>
       <div className="sidebar-bottom"><RepositoryButton controller={updates} /></div>
-    </aside>
-    <main>
-      <header className="cw-app-header"><div className="cw-workspace-heading"><WorkspaceSwitcher value={workspace} onChange={setWorkspace} />{page !== 'accounts' && <h1 className="cw-page-label">{activeLabel}</h1>}</div><div className="header-actions"><UpdateButton controller={updates} /><NotificationCenter {...notifications} /><ThemeSwitch dark={dark} onChange={() => setDark(v => !v)} /><span className="local-tag"><span className={'dot ' + (workspace === 'doubao' ? doubaoStatus.running ? 'on' : '' : apiStatus?.mode === 'running' || client === 'codex' && service.running ? 'on' : '')} />{workspace === 'doubao' ? doubaoStatus.running ? '账号池已启动' : '账号池已关闭' : workspace === 'claudeCode' && apiStatus?.sourceId === 'claude-subscription-pool' ? (apiStatus.mode === 'running' ? '账号池已启动' : apiStatus.mode === 'starting' ? '正在启动账号池' : apiStatus.mode === 'stopping' ? '正在关闭账号池' : '接入需要恢复') : apiStatus ? apiStateNames[apiStatus.mode] : client === 'claudeCode' ? '账号池已关闭' : poolOn ? '账号池已启动' : connection.mode === 'enabling' ? '正在启动账号池' : connection.mode === 'closing' ? '正在关闭账号池' : connection.mode === 'recovery_required' ? '接入需要恢复' : connection.mode === 'off' ? '账号池已关闭' : '正在读取接入状态'}</span></div></header>
+    </aside>}
+    <main className={workbenchOpen ? 'fusion-workbench-main' : undefined}>
+      <header className="cw-app-header">
+        <div className="cw-workspace-heading">{workbenchOpen ? <h1 className="cw-page-label wb-page-heading">个人工作台</h1>
+          : <><WorkspaceSwitcher value={workspace} onChange={setWorkspace} />{page !== 'accounts' && <h1 className="cw-page-label">{activeLabel}</h1>}</>}
+        </div>
+        <div className="header-actions">
+          <WorkbenchToggle active={workbenchOpen} onToggle={toggleWorkbench} />
+          <UpdateButton controller={updates} /><NotificationCenter {...notifications} /><ThemeSwitch dark={dark} onChange={() => setDark(v => !v)} />
+          <span className="local-tag"><span className={'dot ' + (workspace === 'doubao' ? doubaoStatus.running ? 'on' : '' : apiStatus?.mode === 'running' || client === 'codex' && service.running ? 'on' : '')} />{workspace === 'doubao' ? doubaoStatus.running ? '账号池已启动' : '账号池已关闭' : workspace === 'claudeCode' && apiStatus?.sourceId === 'claude-subscription-pool' ? (apiStatus.mode === 'running' ? '账号池已启动' : apiStatus.mode === 'starting' ? '正在启动账号池' : apiStatus.mode === 'stopping' ? '正在关闭账号池' : '接入需要恢复') : apiStatus ? apiStateNames[apiStatus.mode] : client === 'claudeCode' ? '账号池已关闭' : poolOn ? '账号池已启动' : connection.mode === 'enabling' ? '正在启动账号池' : connection.mode === 'closing' ? '正在关闭账号池' : connection.mode === 'recovery_required' ? '接入需要恢复' : connection.mode === 'off' ? '账号池已关闭' : '正在读取接入状态'}</span>
+        </div>
+      </header>
       {(shutdown || transitioning) && <section role="status" aria-live="polite" className="shutdown-progress"><h2>{shutdown === 'exit' ? '正在退出 Fusion' : connection.mode === 'enabling' ? '正在启动账号池' : '正在关闭账号池'}</h2><p>{phaseLabel[connection.phase || ''] || '正在准备切换…'} · 活动请求 {service.activeRequests} 个 · 已等待 {connection.operationStartedAt ? Math.max(0, Math.floor(clock / 1000 - connection.operationStartedAt)) : 0} 秒</p></section>}
       {failed && <section role="alert"><h2>{retryStart ? '启动未完成' : '关闭未完成'}</h2><p>{startError || connection.error || '客户端切换尚未完成，请重试。'}</p>{retryStart && (connection.configured || connection.recoveryPending || poolOn) && <button disabled={busy || transitioning} onClick={() => void run(() => openShutdown('stop'))}>关闭账号池</button>}</section>}
+      {workbenchOpen && <PersonalWorkbench disabled={updating || !!shutdown} />}
+      <div hidden={workbenchOpen}>
       {apiStatus && workspace !== 'claudeCode' && <div className="conversation-guide" role="status">{client === 'codex' ? 'Codex' : 'Claude Code'} 当前接入：{apiStateNames[apiStatus.mode]}{apiStatus.error ? ` · ${apiStatus.error}` : ''}{showPool ? '。启动账号池将等待当前 API 请求完成并切换接入。' : ''}</div>}
       {workspace === 'api' && <ApiWorkspace client={apiClient} onClientChange={setApiClient} page={page} poolMode={poolOn} poolBusy={updating} onSwitchToPool={() => setWorkspace('codex')} />}
       {workspace === 'doubao' && <DoubaoPoolWorkspace page={page} onStatus={acceptDoubaoStatus} disabled={updating} />}
@@ -308,9 +346,10 @@ function App() {
       </div>}
       {showPool && <ActiveRequests requests={service.requests ?? []} accounts={accounts} onChanged={() => { reader.current!.invalidate(); refresh(); }} />}
       <section hidden={page !== 'logs' || !showPool}><div className="section-head"><h2>请求记录</h2><ErrorReport disabled={busy} notify={notify}/></div>
-        <RequestRecords accounts={accounts} index={historyIndex} indexError={!!readState['对话统计']?.error} revision={logs} active={page==='logs' && showPool}/>
+        <RequestRecords accounts={accounts} index={historyIndex} indexError={!!readState['对话统计']?.error} revision={logs} active={visiblePage==='logs' && showPool}/>
 
       </section>
+      </div>
     </main>
     <UpdateDialog controller={updates} />
     {resetAccount && <Modal label="使用重置卡" busy={busy} onClose={() => { setResetAccount(null); setCreditId(''); }}><div className="modal small"><h2>使用重置卡</h2><p>账号：{resetAccount.email}</p><p>使用一张官方赠送卡，恢复该卡覆盖的额度。使用后无法撤销；已有会话保持原账号。</p>{resetInfo[resetAccount.id]?.error && <p role="alert">{resetInfo[resetAccount.id].error}</p>}{resetInfo[resetAccount.id]?.credits ? <><p>可用 {resetInfo[resetAccount.id].credits!.available_count} 张 · 额度不足时可使用，是否符合条件由官方判定。</p><label>选择重置卡<select value={creditId} disabled={busy} onChange={e => setCreditId(e.target.value)}><option value="">请选择</option>{resetInfo[resetAccount.id].credits!.credits.filter(c => c.status === 'available' && c.reset_type === 'codex_rate_limits').map(c => <option key={c.id} value={c.id}>额度重置 · {c.expires_at ? new Date(c.expires_at).toLocaleString('zh-CN', { hour12: false }) + ' 到期' : '未提供到期时间'}</option>)}</select></label></> : <p>重置卡信息待查询</p>}<div className="button-row reset-confirm"><button disabled={busy} onClick={() => { setResetAccount(null); setCreditId(''); }}>取消</button><button disabled={busy} onClick={() => void run(() => loadResets(resetAccount.id))}>刷新查询</button><ActionButton kind="reset" disabled={busy || !creditId || !resetInfo[resetAccount.id]?.credits?.credits.some(c => c.id === creditId && c.status === 'available' && c.reset_type === 'codex_rate_limits')} onClick={() => void run(async () => { const id = resetAccount.id; try { const message = await invoke<string>('consume_reset', { id, creditId }); notify({ text: message, error: false }); setResetAccount(null); setCreditId(''); } finally { await loadResets(id); } })}>确认重置额度</ActionButton></div></div></Modal>}

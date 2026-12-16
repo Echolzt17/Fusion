@@ -10,6 +10,8 @@
 /* Smit-Prajapati/quick-panther-98 (MIT): glowing vertical glider and spring curve.
    Source and full license: THIRD_PARTY_NOTICES.md. Adapted for variable option counts. */
 .record-select-options{--record-row:52px;position:relative;padding-left:8px;isolation:isolate}
+.record-selector-compact .record-select-trigger{min-height:34px;padding:7px 10px;gap:10px;border-radius:9px}
+.record-select-popover-compact .record-select-options{--record-row:36px}
 .record-select-option{position:relative;z-index:1;display:flex;align-items:center;gap:12px;height:var(--record-row);padding:8px 12px;color:var(--muted);border-radius:7px;cursor:pointer;transition:color .3s ease-in-out,background .3s ease-in-out}
 .record-select-option:hover,.record-select-option.active{background:color-mix(in srgb,var(--accent) 5%,transparent)}
 .record-select-option[aria-selected=true]{color:var(--accent)}

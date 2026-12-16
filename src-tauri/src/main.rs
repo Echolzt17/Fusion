@@ -27,6 +27,7 @@ mod usage_dashboard;
 mod widget;
 mod handoffs;
 mod local_projects;
+mod workbench;
 mod api_clients;
 mod api_commands;
 mod widget_input;
@@ -54,6 +55,7 @@ struct App {
     api_sources_lock: tokio::sync::RwLock<()>,
     handoffs: Arc<handoffs::Handoffs>,
     local_project_restorer: local_projects::Restorer,
+    workbench: Arc<workbench::Workbench>,
     usage_dashboard: Arc<usage_dashboard::UsageDashboard>,
     reports: Arc<error_reports::Reports>,
     updates: Arc<updates::Updates>,
@@ -93,6 +95,7 @@ fn request_close(app: tauri::AppHandle, exit_app: bool) {
         return;
     }
     drop(close);
+    if exit_app { a.workbench.pause_for_shutdown(); }
     let (connection, oauth, lifecycle, intent) = (
         a.connection.clone(),
         a.oauth.clone(),
@@ -141,7 +144,10 @@ fn request_close(app: tauri::AppHandle, exit_app: bool) {
         // managed client before honoring that later exit intent.
         if exit_app {
             if network_checks.is_none() { network_checks = Some(app.state::<App>().network.pause_background_checks()); }
-            if exit_work.is_none() { exit_work = Some(app.state::<App>().updates.freeze_work().await); }
+            if exit_work.is_none() {
+                app.state::<App>().workbench.pause_for_shutdown();
+                exit_work = Some(app.state::<App>().updates.freeze_work().await);
+            }
             app.state::<App>().claude_login.cancel();
             app.state::<App>().claude_login.wait_idle().await;
             if let Err(error) = app.state::<App>().doubao.ensure_closed() {
@@ -788,6 +794,9 @@ fn main() {
                 dashboard.clone().start(accounts.store.clone(), codex_root, updates.clone());
                 app.manage(updates.clone());
                 let doubao=Arc::new(doubao_commands::Doubao::new(accounts.store.clone(),data_dir()?.join("doubao-profiles")));
+                let close = Arc::new(std::sync::Mutex::new(CloseIntent::default()));
+                let workbench = workbench::Host::new(accounts.store.clone(), updates.clone(), close.clone(), data_dir()?);
+                app.manage(workbench.clone());
                 app.manage(App {
                     doubao,
                     network,
@@ -799,6 +808,7 @@ fn main() {
                     api_sources_lock: tokio::sync::RwLock::new(()),
                     handoffs: Arc::new(handoffs::Handoffs::default()),
                     local_project_restorer: local_projects::Restorer::default(),
+                    workbench: workbench.workbench,
                     usage_dashboard: dashboard,
                     reports: Arc::new(error_reports::Reports::new(data_dir()?.join("error-reports"))),
                     updates: updates.clone(),
@@ -807,7 +817,7 @@ fn main() {
                     connection,
                     accounts,
                     lifecycle: Arc::new(tokio::sync::Mutex::new(())),
-                    close: Arc::new(std::sync::Mutex::new(CloseIntent::default())),
+                    close,
                 });
                 app.manage(window_layout::Layout::default());
                 if let Some(w) = app.get_webview_window("main") {
@@ -972,6 +982,10 @@ fn main() {
             conversation_usage,
             usage,
             usage_dashboard,
+            workbench::workbench_snapshot, workbench::workbench_status, workbench::workbench_project,
+            workbench::workbench_scan, workbench::workbench_pick, workbench::edit::workbench_edit,
+            workbench::edit::workbench_add_videos, workbench::workbench_open, workbench::workbench_thumbnail,
+            workbench::workbench_export, workbench::workbench_cancel_export,
             local_projects_status,
             restore_local_projects,
             open_local_chat,
