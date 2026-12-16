@@ -1,11 +1,11 @@
 {
-  "version": "1.0.28",
-  "notes": "# Fusion 1.0.28\n\n## 本次重点\n\n- Codex 正在执行任务时，遇到额度耗尽或明确拒绝，历史完整可读且工具结果齐全的下一步可由备用账号在原聊天、原轮次接手。\n- 网关从已核验的 Codex 响应更新订阅额度。请求日志显示接力用了哪些账号、为什么切换以及是否完成。\n- 加密内容与远端引用留在原账号。历史无法完整重建时保留任务进度并说明缺口。执行状态不明的请求保留防重放保护。\n\n## 验证范围\n\n使用当前 Codex 桌面内核和隔离上游验证。A 在收到第 30 次工具结果后返回 429，B 接手并完成同一轮任务。临时文件中 32 个工具操作各执行一次。真实订阅自然耗尽及覆盖安装仍待验收。\n",
-  "pub_date": "2026-12-15T17:36:00.510Z",
+  "version": "1.0.29",
+  "notes": "# Fusion 1.0.29\n\n## 本次重点\n\n- 修复启动账号池时提示「无法读取 Codex 内核版本：版本检查超时」的问题。\n- 已运行的 Codex 和通过商店安装发现的内核共用 30 秒的版本检查上限。内核正常返回版本后立即继续验证和启动。\n\n## 验证范围\n\n本机 Codex 商店包内核及已运行的桌面内核通过版本读取和隔离协议检查。真实账号的一键启动和在线覆盖升级仍待验收。\n",
+  "pub_date": "2026-12-16T03:08:24.486Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.28/Fusion_1.0.28_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVY3L2VuTEQ1TG1adXNIdE8rdU5qaVlxb1VkQ21hN2RtTzFxSERXVXFUNDhnS2pKOUw0UTV3UDZvSEQxdnlFRWhMbmFUVzFyZTBiNFlxUlArZ01kSmdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MzU2MTAxCWZpbGU6RnVzaW9uXzEuMC4yOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI4CnZZK2pDQ3ArTkRrS2dWZS85NDhQWXFuUENLcUZ5VzU0Z3dqQXJZNmxTQWdBQlRBdlAxUjR2ZStwbkY1aVZPTGEvajMydThUQ2EyVzdzTjlIaXBKNkNnPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.29/Fusion_1.0.29_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWQ0OFRlelV6M2diY3YvRU1LNm5uckd1WTZ2M1BpYjFqbG11eDVLTXQvSE91Ym9aTkt1cGk0cExoUW1tMUEzVDBHSGFuZXI2UXhjV0ZRbUg3TmszVXdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MzkwNDk2CWZpbGU6RnVzaW9uXzEuMC4yOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjI5CkVFdGhDRlIvYnpXZmNOanRtaSs1QVpMem9hL3o5eVRmd08rYzhVKzZOaTgxVDFQWk9qZkEwRGdBd1RGZjlUMHBZNExsSWpmTUtEdGZmMDZBS2k0Z0NRPT0K"
     }
   }
 }
