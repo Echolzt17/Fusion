@@ -1,11 +1,11 @@
 {
-  "version": "1.0.30",
-  "notes": "# Fusion 1.0.30\n\n## 本次重点\n\n- 新增个人工作台。点击顶栏更新按钮左侧的「工作台」进入，再点「返回」恢复原页面、筛选与滚动位置。\n- 按月管理项目、作品、样片版本与返工记录，可导出 Excel 月报或整理交付文件。\n- 工作台内隐藏侧栏，月份居中，月份和分类菜单沿用 Fusion 的下拉动效。\n\n## 首次使用\n\n打开工作台不会启动扫描。默认扫描范围是可访问的本地磁盘。如只需查找项目文件夹，可先点「调整范围」选择目录，再点「开始扫描」。扫描可以暂停和继续。\n",
-  "pub_date": "2026-12-16T07:49:23.323Z",
+  "version": "1.0.31",
+  "notes": "# Fusion 1.0.31\r\n\r\n## 本次重点\r\n\r\n- 修复新版 Windows 商店 Codex 完全退出后，点击「启动账号池」无法打开客户端的问题。Fusion 现在根据商店清单中的主入口标识和程序路径定位 Codex。\r\n\r\n## 更新后\r\n\r\n完成安装后，在 Fusion 中点击「启动账号池」即可打开 Codex。\r\n",
+  "pub_date": "2026-12-21T08:27:21.507Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.30/Fusion_1.0.30_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVY5SDRaMENLMU5QdW82MklHTVF0ZmFlTWI2UXBkTVNJc1pFVm0wV1JCbnFQNDFpWXJTejFUMVhyalpNdHlpTC9yb3o0eHdRRytDTzhUVUxwdlR6VEFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mzk5MzMxCWZpbGU6RnVzaW9uXzEuMC4zMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMwCjh5RWRHZU1rQjcxelZPcU1xaG5OQVJuUWF1S3ZBS2tFV01wdjgxWDBnUlZHRElLKzdxelpva0VqMkFoZ2F5K3RQWEE4eUhBcExXa1BRNHRDalFNWkF3PT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.31/Fusion_1.0.31_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVdWTzduVGlQN2I0TUc1OGhjVkVmVndMU2R5WE8rNUtFZSttV2xqcTZMNDZ3UzcwcHc2bmU2MzZpeHpwMld0bjRYM0lwTU1OdkZ2SWNuYWZQdXA0V2dNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODQxNTg3CWZpbGU6RnVzaW9uXzEuMC4zMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMxClhzRGM5b1V5R0J2TEJTMXh4SURPSHNjNjFaeFFBUW02Ky9DTHBKQk50N1VmbG9iSjlScjNhOFdsYmtlaGNpOTljTDBkZUxYRnZqM1gwMEhaVTFFaUR3PT0K"
     }
   }
 }
