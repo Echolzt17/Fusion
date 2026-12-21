@@ -136,6 +136,7 @@ fn activation_result(code: Option<i32>) -> Result<()> {
         Some(5) => Err("无法查询当前 Windows 用户的 Codex 商店安装信息，启动检查未完成".into()),
         Some(6) => Err("无法读取 Codex 商店应用清单，启动检查未完成；请检查商店更新是否完成".into()),
         Some(7) => Err("Windows 未能启动 Codex 商店入口，请检查系统策略及客户端安装状态".into()),
+        Some(8) => Err("Codex 商店应用清单缺少唯一的主桌面入口，请检查客户端安装状态".into()),
         Some(code) => Err(format!("Codex 启动检查异常结束（退出码 {code}），请将此提示提供给维护人员")),
         None => Err("Codex 启动检查异常结束，未取得退出码".into()),
     }
@@ -229,7 +230,7 @@ fn parse_installed_client(bytes: &[u8]) -> Result<InstalledClient> {
         || !client.version.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         || !package.starts_with(&format!("OpenAI.Codex_{}_", client.version))
         || !client.id.starts_with("OpenAI.Codex_") || client.id.len() > 512
-        || client.id.split('!').count() != 2 || client.id.ends_with('!')
+        || client.id.split('!').count() != 2 || !client.id.ends_with("!App")
         || !client.id.chars().all(|c| c.is_ascii_alphanumeric() || "_.!-".contains(c))
     {
         return Err("Codex 商店安装身份不匹配，未启动客户端".into());
@@ -242,7 +243,8 @@ fn parse_installed_client(bytes: &[u8]) -> Result<InstalledClient> {
 pub(crate) fn installed_client() -> Result<InstalledClient> {
     use std::io::{Read, Seek, SeekFrom};
     // Resolve the current user's package and its desktop entry from the manifest;
-    // neither a hardcoded version/path nor the separate ChatGPT package is used.
+    // The primary App entry and auxiliary entries can share ChatGPT.exe.
+    // Match the declared primary ID as well as the desktop executable.
     // Windows PowerShell is intentional: the Appx module cannot load in pwsh 7.
     // Import the system module explicitly: a PSModulePath inherited from pwsh
     // or another launcher must not hide Appx or substitute a user module.
@@ -255,8 +257,8 @@ pub(crate) fn installed_client() -> Result<InstalledClient> {
       } catch { exit 5 };
       try {
         $package=$packages[0]; $manifest=Get-AppxPackageManifest -Package $package.PackageFullName;
-        $apps=@($manifest.Package.Applications.Application | Where-Object { ($_.Executable -replace '\\','/') -ieq 'app/ChatGPT.exe' });
-        if($apps.Count -ne 1){exit 3};
+        $apps=@($manifest.Package.Applications.Application | Where-Object { $_.Id -ceq 'App' -and ($_.Executable -replace '\\','/') -ieq 'app/ChatGPT.exe' });
+        if($apps.Count -ne 1){exit 8};
       } catch { exit 6 };
       try {
         [Console]::Write((@{desktop=(Join-Path $package.InstallLocation $apps[0].Executable); id=($package.PackageFamilyName+'!'+$apps[0].Id); version=$package.Version.ToString()} | ConvertTo-Json -Compress));
@@ -517,6 +519,7 @@ mod tests {
             ("desktop", "relative/WindowsApps/OpenAI.Codex_26.1027.6604.0_x64__fixture/app/ChatGPT.exe"),
             ("version", "26.1027.3384.0"), ("version", "26.1027.6604"),
             ("id", "OpenAI.ChatGPT_fixture!App"), ("id", "OpenAI.Codex_fixture!"),
+            ("id", "OpenAI.Codex_fixture!Skydive"),
             ("id", "OpenAI.Codex_fixture!App;command"),
         ] {
             let mut changed = metadata.clone();
@@ -532,6 +535,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = pool_core::storage::Store::open(&root.path().join("pool.sqlite")).unwrap();
         let installed = installed_client().unwrap();
+        assert!(installed.id.ends_with("!App"));
         let identity = pool_core::compatibility::inspect_bundled(
             &store, installed.version.clone(), &installed.desktop, installed.engine(),
         ).unwrap();
@@ -589,10 +593,11 @@ mod tests {
         let error = std::io::Error::other("sensitive-fixture-must-never-be-shown");
         assert!(!launch_error("启动", &error).contains("sensitive-fixture"));
         assert!(activation_result(Some(0)).is_ok());
-        for code in [2, 3, 4, 5, 6, 7, 99] { assert!(activation_result(Some(code)).is_err()); }
+        for code in [2, 3, 4, 5, 6, 7, 8, 99] { assert!(activation_result(Some(code)).is_err()); }
         assert!(activation_result(None).is_err());
         assert!(activation_result(Some(4)).unwrap_err().contains("Appx"));
         assert!(activation_result(Some(6)).unwrap_err().contains("清单"));
+        assert!(activation_result(Some(8)).unwrap_err().contains("主桌面入口"));
     }
     #[test]
     fn recognizes_desktop_package_without_confusing_engine_or_chatgpt() {

@@ -6,11 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.30 · Windows 10 / 11 x64**
+**当前版本：1.0.31 · Windows 10 / 11 x64**
 
-[下载 v1.0.30 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.30/Fusion_1.0.30_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.30) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.31 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.31/Fusion_1.0.31_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.31) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.31 的修复
+
+修复新版商店 Codex 完全退出后，Fusion 无法用「启动账号池」打开它的问题。
 
 ## v1.0.30 新增个人工作台
 
