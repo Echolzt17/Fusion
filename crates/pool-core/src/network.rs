@@ -232,7 +232,7 @@ impl Network {
         {
             let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
             if state.index.settings.enabled && state.snapshot.is_none() {
-                return Err("当前内置代理订阅不可用；请修复订阅、选用其他订阅或手动改用系统代理".into());
+                return Err("当前内置代理订阅不可用；请修复订阅、选用其他订阅或手动改用自动选路".into());
             }
             if !state.index.settings.enabled {
                 self.active.fetch_add(1, Ordering::SeqCst);

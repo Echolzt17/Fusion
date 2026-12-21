@@ -127,7 +127,7 @@ test('network cards belong to connection settings and pool and kernel states rem
   const primary = page.getByRole('article', { name: '节点 日本 主线路', exact: true });
   await expect(primary).toContainText('基础健康');
   await expect(primary).toContainText('近期业务：尚无记录');
-  await group(page).getByRole('button', { name: '改用系统代理', exact: true }).click();
+  await group(page).getByRole('button', { name: '改用自动选路', exact: true }).click();
   expect((await calls(page, 'network_set_enabled'))[0].args).toEqual({ enabled: false });
   expect(await calls(page, 'close_pool')).toHaveLength(0);
 });

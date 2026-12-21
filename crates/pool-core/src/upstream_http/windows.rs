@@ -50,12 +50,13 @@ unsafe fn text(ptr: *const u16) -> Result<Option<String>> {
         .map_err(|_| INVALID_PROXY.into())
 }
 pub(super) fn resolve(target: &Url) -> Result<Option<Route>> {
+    let environment = || environment_route(target.scheme(), |key| std::env::var(key).ok());
     let mut config = Config(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default());
     if unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut config.0) } == 0 {
         return if unsafe { GetLastError() } == 2 {
-            Ok(None)
+            environment()
         } else {
-            Err("Fusion 无法读取当前 Windows 用户代理，已阻止外部请求直连".into())
+            Err("Fusion 无法读取当前 Windows 用户代理，未发送请求".into())
         };
     }
     if let Some(raw) = unsafe { text(config.0.lpszProxy) }? {
@@ -68,7 +69,7 @@ pub(super) fn resolve(target: &Url) -> Result<Option<Route>> {
         !config.0.lpszAutoConfigUrl.is_null() && unsafe { *config.0.lpszAutoConfigUrl } != 0;
     // Explicit environment configuration precedes optional WPAD discovery, but not an explicit PAC.
     if !has_pac {
-        if let Some(route) = environment_route(target.scheme(), |key| std::env::var(key).ok())? {
+        if let Some(route) = environment()? {
             return Ok(Some(route));
         }
         if config.0.fAutoDetect == 0 {
@@ -79,9 +80,8 @@ pub(super) fn resolve(target: &Url) -> Result<Option<Route>> {
         target,
         has_pac.then_some(config.0.lpszAutoConfigUrl.cast_const()),
     )
-    .map(Some)
 }
-fn auto_route(target: &Url, pac: Option<*const u16>) -> Result<Route> {
+fn auto_route(target: &Url, pac: Option<*const u16>) -> Result<Option<Route>> {
     let agent: Vec<_> = "Fusion proxy resolver\0".encode_utf16().collect();
     let session = Session(unsafe {
         WinHttpOpen(
@@ -111,24 +111,30 @@ fn auto_route(target: &Url, pac: Option<*const u16>) -> Result<Route> {
     let url: Vec<_> = target.as_str().encode_utf16().chain(Some(0)).collect();
     let mut info = ProxyInfo(WINHTTP_PROXY_INFO::default());
     if unsafe { WinHttpGetProxyForUrl(session.0, url.as_ptr(), &mut options, &mut info.0) } == 0 {
-        return Err("Fusion 解析 Windows 自动代理失败，已阻止外部请求直连".into());
+        // Auto-detection is enabled by default on many direct networks with no WPAD server.
+        if pac.is_none() && unsafe { GetLastError() } == ERROR_WINHTTP_AUTODETECTION_FAILED {
+            return Ok(None);
+        }
+        return Err("Fusion 解析 Windows 自动代理失败，未发送请求".into());
     }
-    if info.0.dwAccessType != WINHTTP_ACCESS_TYPE_NAMED_PROXY {
-        return Err("Windows 自动代理为此 AI 服务返回直连，Fusion 已阻止发送".into());
+    match info.0.dwAccessType {
+        WINHTTP_ACCESS_TYPE_NO_PROXY => return Ok(None),
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY => {}
+        _ => return Err(INVALID_PROXY.into()),
     }
     let raw = unsafe { text(info.0.lpszProxy) }?.ok_or(INVALID_PROXY)?;
     // WinHTTP returns an ordered server list. Select one before sending; never retry a request.
-    Ok(Route {
+    Ok(Some(Route {
         proxy: static_proxy(&raw, target.scheme())?,
         source: ProxySource::WindowsAutomaticConfigured,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn native_pac_is_resolved_per_target_and_direct_is_blocked() {
+    async fn native_pac_resolves_proxy_and_direct_per_target() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let pac_url = format!("http://{}/proxy.pac", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -152,17 +158,17 @@ mod tests {
             let direct = auto_route(
                 &Url::parse("https://direct.example.test/").unwrap(),
                 Some(pac.as_ptr()),
-            );
-            Ok::<_, String>((auth, chat, direct.is_err()))
+            )?;
+            Ok::<_, String>((auth, chat, direct))
         });
-        let (auth, chat, direct_blocked) = tokio::time::timeout(Duration::from_secs(20), result)
+        let (auth, chat, direct) = tokio::time::timeout(Duration::from_secs(20), result)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(auth.proxy, "http://127.0.0.1:8123/");
-        assert_eq!(chat.proxy, "http://127.0.0.1:8456/");
-        assert!(direct_blocked);
+        assert_eq!(auth.unwrap().proxy, "http://127.0.0.1:8123/");
+        assert_eq!(chat.unwrap().proxy, "http://127.0.0.1:8456/");
+        assert!(direct.is_none());
         server.abort();
     }
 }

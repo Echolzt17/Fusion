@@ -1,4 +1,4 @@
-//! All external AI traffic uses an explicit, current proxy. No implicit direct fallback.
+//! Select the current route before sending. Codex subscription requests may use direct access.
 use crate::{diagnostics::ProxySource, Result};
 use reqwest::{Client, Method, RequestBuilder};
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ mod managed_tests;
 #[cfg(windows)]
 mod windows;
 
-const INVALID_PROXY: &str = "Fusion 无法解析当前代理配置，已阻止外部请求直连";
+const INVALID_PROXY: &str = "Fusion 无法解析当前代理配置，未发送请求";
 const MISSING_PROXY: &str =
     "Fusion 未检测到可用的外部服务代理，已阻止直连；开启系统代理后可直接重试";
 
@@ -25,7 +25,7 @@ struct Route {
     proxy: String,
     source: ProxySource,
 }
-type Resolver = Arc<dyn Fn(&Url) -> Result<Route> + Send + Sync>;
+type Resolver = Arc<dyn Fn(&Url) -> Result<Option<Route>> + Send + Sync>;
 // Shared only by requests that captured the same proxy configuration. No
 // proxy identifiers, destinations or credentials are added to diagnostics.
 #[derive(Clone, Default)]
@@ -40,7 +40,7 @@ impl RouteFailures {
 
 pub struct UpstreamHttp {
     local: Client,
-    cached: Mutex<Option<(Route, Client, RouteFailures)>>,
+    cached: Mutex<Option<(Option<Route>, Client, RouteFailures)>>,
     resolver: Resolver,
     resolving: Arc<Semaphore>,
     managed: Mutex<Option<Arc<crate::network::Network>>>,
@@ -101,14 +101,14 @@ impl UpstreamHttp {
                     if !cached.as_ref().is_some_and(|(key, _, _)| key == &route.cache_key) {
                         let proxy = reqwest::Proxy::all(&route.proxy_url).map_err(|_| INVALID_PROXY)?
                             .basic_auth(&route.username, &route.password);
-                        *cached = Some((route.cache_key, proxy_client(proxy)?, RouteFailures::default()));
+                        *cached = Some((route.cache_key, external_client(Some(proxy))?, RouteFailures::default()));
                     }
                     let (_, client, failures) = cached.as_ref().ok_or("专用代理客户端不可用")?;
                     return Ok((client.request(method, url), ProxySource::ManagedKernel, Some(failures.clone()), Some(route.lease)));
                 }
             }
         }
-        self.gateway_request(method, endpoint).await.map(|(r, s, failures)| (r, s, failures, system_lease))
+        self.routed_request(method, url, true).await.map(|(r, s, failures)| (r, s, failures, system_lease))
     }
     pub(crate) async fn gateway_request(
         &self, method: Method, endpoint: &str,
@@ -117,6 +117,11 @@ impl UpstreamHttp {
         if !matches!(url.scheme(), "http" | "https") {
             return Err("上游地址协议不受支持".into());
         }
+        self.routed_request(method, url, false).await
+    }
+    async fn routed_request(
+        &self, method: Method, url: Url, allow_direct: bool,
+    ) -> Result<(RequestBuilder, ProxySource, Option<RouteFailures>)> {
         if loopback(&url) {
             return Ok((self.local.request(method, url), ProxySource::LoopbackDirect, None));
         }
@@ -137,24 +142,37 @@ impl UpstreamHttp {
             .map_err(|_| "代理解析任务失败")?
         })
         .await
-        .map_err(|_| "Fusion 读取代理配置超时，已阻止外部请求直连")??;
+        .map_err(|_| "Fusion 读取代理配置超时，未发送请求")??;
+        let source = match &route {
+            Some(route) => route.source,
+            None if allow_direct => ProxySource::ExternalDirect,
+            None => return Err(MISSING_PROXY.into()),
+        };
         let mut cached = self.cached.lock().map_err(|_| "代理客户端状态不可用")?;
         if !cached
             .as_ref()
             .is_some_and(|(previous, _, _)| previous == &route)
         {
-            let proxy = reqwest::Proxy::all(&route.proxy).map_err(|_| INVALID_PROXY)?;
-            *cached = Some((route.clone(), proxy_client(proxy)?, RouteFailures::default()));
+            let proxy = route.as_ref()
+                .map(|route| reqwest::Proxy::all(&route.proxy))
+                .transpose()
+                .map_err(|_| INVALID_PROXY)?;
+            *cached = Some((route, external_client(proxy)?, RouteFailures::default()));
         }
         let (_, client, failures) = cached.as_ref().ok_or("代理客户端不可用")?;
-        Ok((client.request(method, url), route.source, Some(failures.clone())))
+        Ok((client.request(method, url), source, Some(failures.clone())))
     }
 }
-fn proxy_client(proxy: reqwest::Proxy) -> Result<Client> {
+fn external_client(proxy: Option<reqwest::Proxy>) -> Result<Client> {
     // Both attempts use a fresh connection with the same 20s timeout.
-    client_builder().proxy(proxy).pool_max_idle_per_host(0)
+    let builder = client_builder();
+    let builder = match proxy {
+        Some(proxy) => builder.proxy(proxy),
+        None => builder,
+    };
+    builder.pool_max_idle_per_host(0)
         .tcp_keepalive(Duration::from_secs(30))
-        .build().map_err(|_| "代理客户端初始化失败".into())
+        .build().map_err(|_| "上游网络客户端初始化失败".into())
 }
 fn client_builder() -> reqwest::ClientBuilder {
     Client::builder()
@@ -171,14 +189,12 @@ fn loopback(url: &Url) -> bool {
         None => false,
     }
 }
-fn resolve(target: &Url) -> Result<Route> {
+fn resolve(target: &Url) -> Result<Option<Route>> {
     // A current Windows user proxy wins over inherited/stale shell environment variables.
     #[cfg(windows)]
-    if let Some(route) = windows::resolve(target)? {
-        return Ok(route);
-    }
-    environment_route(target.scheme(), |name| std::env::var(name).ok())?
-        .ok_or_else(|| MISSING_PROXY.into())
+    return windows::resolve(target);
+    #[cfg(not(windows))]
+    environment_route(target.scheme(), |name| std::env::var(name).ok())
 }
 fn environment_route(scheme: &str, read: impl Fn(&str) -> Option<String>) -> Result<Option<Route>> {
     let keys = if scheme == "https" {

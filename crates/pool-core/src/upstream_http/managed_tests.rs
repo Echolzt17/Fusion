@@ -163,7 +163,7 @@ impl Fixture {
         let resolutions = system_resolutions.clone();
         let route = system.url.clone();
         let mut http = UpstreamHttp::new().unwrap();
-        http.resolver = Arc::new(move |_| { resolutions.fetch_add(1, Ordering::SeqCst); Ok(Route { proxy: route.clone(), source: ProxySource::WindowsStaticConfigured }) });
+        http.resolver = Arc::new(move |_| { resolutions.fetch_add(1, Ordering::SeqCst); Ok(Some(Route { proxy: route.clone(), source: ProxySource::WindowsStaticConfigured })) });
         http.set_network(network.clone()).unwrap();
         Self { _temporary: temporary, _controller: controller, system, managed, kernel, network, http, store, vault, system_resolutions }
     }

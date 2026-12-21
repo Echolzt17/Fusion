@@ -6,11 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.31 · Windows 10 / 11 x64**
+**当前版本：1.0.32 · Windows 10 / 11 x64**
 
-[下载 v1.0.31 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.31/Fusion_1.0.31_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.31) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.32 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.32/Fusion_1.0.32_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.32) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.32 支持直连登录
+
+关闭内置代理后，Fusion 自动选择系统代理或直连，用于 Codex 账号授权、续期、额度、模型目录和对话。
 
 ## v1.0.31 的修复
 
@@ -74,7 +78,7 @@ Fusion 是面向 Windows 本机 Codex 桌面客户端的账号池工具。添加
 ## 安装与使用
 
 1. 下载 [Releases 中的安装包](https://github.com/Echolzt17/Fusion/releases)。Windows 10 / 11 x64 使用同一个安装包，包含 WebView2 离线依赖；登录和请求仍需联网。
-2. 保持 Codex 桌面自身已登录，并准备可用的显式代理。在 Fusion 中点击“添加账号”，通过浏览器完成授权。Fusion 授权与 Codex 自身登录分别维护。
+2. 保持 Codex 桌面自身已登录。在 Fusion 中点击“添加账号”，通过浏览器完成授权。Fusion 授权与 Codex 自身登录分别维护。
 3. 完成当前任务并保存未发送输入，点击“启动账号池”。软件检查客户端并配置接入，已有客户端完整退出后再打开，未运行时打开一次；随后新建聊天使用账号池。
 4. 点击“关闭账号池”或从托盘退出时，软件恢复原接入、排空池内请求并完整退出 Codex，完成后保持 Codex 关闭。关闭主窗口仅隐藏到托盘，账号池继续运行。
 
@@ -88,7 +92,7 @@ Fusion 是面向 Windows 本机 Codex 桌面客户端的账号池工具。添加
 
 ## 数据与安全边界
 
-请求路径为 **Codex 桌面 → 本机 Fusion 网关 → 本轮所选账号的上游服务**。网关默认仅监听 `127.0.0.1:18765`，使用独立本机密钥鉴权。外部 AI 请求使用当前可识别的显式代理，未取得有效代理时明确报错；AI 请求不经过 Fusion 错误报告接收服务器。
+请求路径为 **Codex 桌面 → 本机 Fusion 网关 → 本轮所选账号的上游服务**。网关默认仅监听 `127.0.0.1:18765`，使用独立本机密钥鉴权。Codex 订阅池可使用内置代理、系统代理或直连。自动选路在没有代理或 PAC 明确返回直连时使用直连；AI 请求不经过 Fusion 错误报告接收服务器。
 
 账号令牌保存在当前 Windows 用户的凭据管理器；Fusion 不读取、复制或替换 Codex / Cockpit 的登录文件。SQLite 保存账号元数据、设置、数值统计和哈希绑定，不保存对话正文、提示词、图片或完整响应。本机项目记忆只保留本地路径、标题和顺序；可读续接投影只在当前请求内存中存在。专用代理订阅信息加密保存，运行时配置仅在受限的临时目录解密。Codex 用户配置中包含本机网关密钥，请勿分享该 provider 定义。
 

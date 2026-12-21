@@ -97,10 +97,10 @@ async fn proxy(status: &str) -> (String, Arc<AtomicUsize>, tokio::task::JoinHand
 pub(crate) fn with_proxy(current: Arc<Mutex<String>>) -> UpstreamHttp {
     let mut http = UpstreamHttp::new().unwrap();
     http.resolver = Arc::new(move |_| {
-        Ok(Route {
+        Ok(Some(Route {
             proxy: current.lock().unwrap().clone(),
             source: ProxySource::WindowsStaticConfigured,
-        })
+        }))
     });
     http
 }
@@ -218,10 +218,10 @@ async fn redirects_and_proxy_failures_do_not_fall_back_to_direct() {
 }
 
 #[tokio::test]
-async fn loopback_never_uses_proxy_and_missing_proxy_blocks_external_requests() {
+async fn loopback_skips_resolution_and_only_the_pool_can_select_external_direct() {
     let (address, hits, task) = proxy("200 OK").await;
     let mut http = UpstreamHttp::new().unwrap();
-    http.resolver = Arc::new(|_| Err(MISSING_PROXY.into()));
+    http.resolver = Arc::new(|_| Ok(None));
     let (request, source) = http.request(Method::GET, &address).await.unwrap();
     assert_eq!(source, ProxySource::LoopbackDirect);
     assert_eq!(request.send().await.unwrap().status(), 200);
@@ -233,8 +233,24 @@ async fn loopback_never_uses_proxy_and_missing_proxy_blocks_external_requests() 
         "http://127.0.0.1.evil.test/",
         "https://[::ffff:192.0.2.1]/",
     ] {
+        let (request, source, _, _) = http.pool_gateway_request(Method::GET, target).await.unwrap();
+        assert_eq!(source, ProxySource::ExternalDirect);
+        assert_eq!(request.build().unwrap().url(), &Url::parse(target).unwrap());
         assert_eq!(http.get(target).await.err().unwrap(), MISSING_PROXY);
     }
+    for (method, endpoint) in [
+        (Method::POST, "https://auth.example.test/oauth/token"),
+        (Method::GET, "https://chat.example.test/models"),
+    ] {
+        let (request, source, _, _) = http.pool_gateway_request(method, endpoint).await.unwrap();
+        assert_eq!(source, ProxySource::ExternalDirect);
+        let (client, request) = request.build_split();
+        let mut request = request.unwrap();
+        // Exercise the selected client against a local fixture without external DNS or credentials.
+        *request.url_mut() = Url::parse(&address).unwrap();
+        assert_eq!(client.execute(request).await.unwrap().status(), 200);
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
     for target in [
         "http://localhost:1455/",
         "http://127.1.2.3:1457/",
@@ -242,5 +258,29 @@ async fn loopback_never_uses_proxy_and_missing_proxy_blocks_external_requests() 
     ] {
         assert!(loopback(&Url::parse(target).unwrap()));
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn pool_honors_proxy_changes_and_does_not_treat_configuration_errors_as_direct() {
+    let (address, hits, task) = proxy("200 OK").await;
+    let selected = Arc::new(Mutex::new(Ok(Some(Route {
+        proxy: address,
+        source: ProxySource::WindowsStaticConfigured,
+    }))));
+    let route = selected.clone();
+    let mut http = UpstreamHttp::new().unwrap();
+    http.resolver = Arc::new(move |_| route.lock().unwrap().clone());
+    let endpoint = "http://unresolvable.example.test/oauth/token";
+    let old = http.pool_post(endpoint).await.unwrap().0;
+
+    *selected.lock().unwrap() = Ok(None);
+    let (_, source, _, _) = http.pool_gateway_request(Method::POST, endpoint).await.unwrap();
+    assert_eq!(source, ProxySource::ExternalDirect);
+    assert_eq!(old.send().await.unwrap().status(), 200);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    *selected.lock().unwrap() = Err(INVALID_PROXY.into());
+    assert_eq!(http.pool_post(endpoint).await.err().unwrap(), INVALID_PROXY);
     task.abort();
 }

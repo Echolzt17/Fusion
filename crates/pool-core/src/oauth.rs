@@ -189,7 +189,7 @@ impl OAuth {
 // Never include the token endpoint's response body or the callback code in errors.
 fn exchange_error(status: u16) -> String {
     match status {
-        403 => "授权交换被拒绝（HTTP 403）。Fusion 已使用本次读取到的代理发送请求，未回退直连，也未自动重试；账号尚未添加。拒绝来源仍未确认，请重新发起授权。".into(),
+        403 => "授权交换被拒绝（HTTP 403），账号尚未添加。请检查当前网络后重新发起授权。".into(),
         400 | 401 => format!("授权交换失败（HTTP {status}），请重新发起授权"),
         _ => format!("授权交换失败（HTTP {status}），请检查网络或稍后重新授权"),
     }

@@ -167,6 +167,7 @@ pub enum ProxySource {
     WindowsStaticConfigured,
     WindowsAutomaticConfigured,
     LoopbackDirect,
+    ExternalDirect,
     NoneConfigured,
     Unknown,
 }
