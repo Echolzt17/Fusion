@@ -1,11 +1,11 @@
 {
-  "version": "1.0.32",
-  "notes": "# Fusion 1.0.32\r\n\r\n## 本次重点\r\n\r\n- 修复没有代理时无法添加 Codex 账号、刷新额度或通过账号池启动检查的问题。\r\n- 「自动选路」会使用可用的系统代理配置。没有代理或系统自动代理明确选用直连时，Fusion 直接连接上游。启用内置代理时继续使用选定节点。\r\n\r\n## 更新后\r\n\r\n在「连接与设置」可查看 Codex 订阅池的网络模式。使用直连时可从「添加账号」发起授权，已有账号可直接点击「启动账号池」。\r\n",
-  "pub_date": "2026-12-21T09:41:10.838Z",
+  "version": "1.0.33",
+  "notes": "# Fusion 1.0.33\r\n\r\n## 本次重点\r\n\r\n- 修复 Codex 子任务接收加密协作消息时返回 409 的问题。子任务使用原账号发送这条消息。\r\n- 修复父任务收到子任务回信时偶发的同轮 409。上游已完成的步骤可以继续，确实中断且结果不明的步骤仍有防重放保护。\r\n\r\n如果旧版本已经中断了任务，更新后请先核对工具结果及生成的文件，再在原聊天发一条新消息说明从哪一步继续。\r\n",
+  "pub_date": "2026-12-23T10:00:39.259Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.32/Fusion_1.0.32_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWJHTGxxbXl6RCtkSUFtS0Q3TXJzcTdsNTlwMm5JOGRSVFVFRm5YUlBSbFRiT1R0WVo3NUhSdExQUEFRMGdwUy9HN2lPZWRNOWM5MzdrT3U2ajZ0cmd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODQ2MDUzCWZpbGU6RnVzaW9uXzEuMC4zMl94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMyCk1Ed0lvRnNJUW9kNVNiU3hRTWFHbWZLTUh6TXZsdkdmRWQwVjZaZHFWN2hSMENUKzkzZ0x1OXE2TURVQklQTE5jc2k5b0ZHTlIyMlh4dC90enhuREFBPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.33/Fusion_1.0.33_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWJiczR6OWQ2N3JUTDM3RzQyWEhKL1B1aSt3Z1BNM09MRVV4N3RQckQxRGlTOEtDbEVCN2hqMFBnL2tadDF1bU5LNkc1endFdU5QWjgxNXkybUluRlFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDIwMDM0CWZpbGU6RnVzaW9uXzEuMC4zM194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMzCkErT2ErNG51cVBqY0FWMTZEVGhsR1I2cmxUdTJpZXl6azBqTlZpZWhJNk9TWXllb21PNlBJUnZDNDlGSTJyRXk4MnRPZWVoVzFQclhHTjl6YUQzVUJ3PT0K"
     }
   }
 }
