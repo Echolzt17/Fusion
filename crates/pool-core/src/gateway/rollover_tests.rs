@@ -17,6 +17,133 @@ fn exhaust(accounts: &Accounts, id: &str) {
 }
 
 #[tokio::test]
+async fn collaboration_message_keeps_the_emitting_account_in_a_new_child_thread() {
+    let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
+    let message = "gAAAA_PUBLIC_FIXTURE_HANDOFF==";
+    let call = json!({"type":"function_call","namespace":"collaboration","name":"spawn_agent",
+        "call_id":"spawn","encrypted_content":"fixture-outer","arguments":json!({
+            "task_name":"survey","message":message}).to_string()});
+    let seen = Arc::new(StdMutex::new(Vec::new()));
+    let captured = seen.clone();
+    let parent_call = call.clone();
+    let (upstream, server) = serve(Router::new().route("/responses", post(move |headers: HeaderMap| {
+        let (captured, call) = (captured.clone(), parent_call.clone());
+        async move {
+            let mut hits = captured.lock().unwrap();
+            hits.push(headers["chatgpt-account-id"].to_str().unwrap().to_owned());
+            // Native SSE can deliver the complete call only in item.done.
+            let mut events = String::new();
+            if hits.len() == 1 {
+                let done = json!({"type":"response.output_item.done","item":call});
+                events.push_str(&format!("data: {done}\n\n"));
+            }
+            events.push_str(&completed(json!([])));
+            ([( "content-type", "text/event-stream")], events)
+        }
+    }))).await;
+    let context = ctx(accounts.clone(), upstream);
+    context.scheduler.select_account(Some("a".into())).unwrap();
+    let (base, gateway) = serve(router(context.clone())).await;
+    let send = |thread: &str, input: Value| accounts.local_http.post(format!("{base}/v1/responses"))
+        .bearer_auth("test-key").header("x-codex-turn-metadata", turn(thread, thread))
+        .json(&json!({"input":input,"stream":true})).send();
+    let parent = send("parent", json!([{"role":"user","content":"public task"}])).await.unwrap();
+    assert_eq!(parent.status(), StatusCode::OK);
+    parent.bytes().await.unwrap();
+    context.scheduler.select_account(Some("b".into())).unwrap();
+    let incoming = |cipher| json!({"type":"agent_message","author":"/root","recipient":"/root/survey",
+        "content":[{"type":"input_text","text":"public routing notice"},
+                   {"type":"encrypted_content","encrypted_content":cipher}]});
+    for (child, history) in [
+        ("forked-child", json!([{"role":"user","content":"public task"},call,incoming(message)])),
+        ("fresh-child", json!([incoming(message)])),
+    ] {
+        let response = send(child, history).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.bytes().await.unwrap();
+        assert_eq!(accounts.store.binding(&binding_key("thread", child)).unwrap().as_deref(), Some("a"));
+    }
+    let unknown = send("unverified-child", json!([incoming("gAAAA_UNKNOWN")])).await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::CONFLICT);
+    assert_eq!(*seen.lock().unwrap(), ["chatgpt-a", "chatgpt-a", "chatgpt-a"]);
+    assert!(!serde_json::to_string(&accounts.store.logs().unwrap()).unwrap().contains(message));
+    gateway.abort(); server.abort();
+}
+
+#[test]
+fn collaboration_argument_ownership_is_scoped_and_preserves_old_parent_history() {
+    let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
+    let context = ctx(accounts.clone(), "http://127.0.0.1:1".into());
+    let message = "gAAAA_PUBLIC_MESSAGE";
+    let key = binding_key("opaque", message);
+    let mut call = json!({"type":"function_call","namespace":"collaboration","name":"spawn_agent",
+        "call_id":"spawn","arguments":json!({"message":message}).to_string(),"encrypted_content":"old-outer"});
+    accounts.store.bind(&binding_key("opaque","old-outer"), "a").unwrap();
+    let pin = |call: &Value| pinned(&context, &HeaderMap::new(), &json!({"input":[call]}));
+    assert_eq!(pin(&call).unwrap().as_deref(), Some("a"));
+    assert!(accounts.store.binding(&key).unwrap().is_none());
+    accounts.store.bind(&key, "b").unwrap();
+    assert!(pin(&call).is_err());
+    call.as_object_mut().unwrap().remove("encrypted_content");
+    assert_eq!(pin(&call).unwrap().as_deref(), Some("b"));
+    let body = json!({"input":[{"role":"user","content":"public task"},call,
+        {"type":"function_call_output","call_id":"spawn","output":"done"}]});
+    assert_eq!(portable::check(&body), Err(portable::BlockReason::EncryptedHistory));
+    for name in ["spawn_agent","send_message","followup_task"] {
+        call["name"] = json!(name);
+        assert!(continuity::output_keys(&json!({"output":[call]})).contains(&key));
+    }
+    for (namespace, name, args) in [
+        ("functions","spawn_agent",json!({"message":message}).to_string()),
+        ("collaboration","unrelated",json!({"message":message}).to_string()),
+        ("collaboration","spawn_agent",json!({"other":message,"message":"plain text"}).to_string()),
+        ("collaboration","spawn_agent","invalid JSON".into()),
+    ] {
+        call["namespace"] = json!(namespace);
+        call["name"] = json!(name);
+        call["arguments"] = json!(args);
+        assert!(continuity::output_keys(&json!({"output":[call]})).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn interrupted_collaboration_keeps_the_step_guard_and_allows_a_new_user_turn() {
+    let (_dir, accounts) = fixture(); add(&accounts, "a");
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    let (upstream, server) = serve(Router::new().route("/responses", post(move || {
+        let attempt = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            let wire = if attempt == 0 {
+                format!("data: {}\n\n", json!({"type":"response.output_item.done",
+                    "item":{"type":"function_call","name":"fixture","call_id":"completed-call","arguments":"{}"}}))
+            } else { completed(json!([])) };
+            ([("content-type","text/event-stream")], wire)
+        }
+    }))).await;
+    let (base, gw) = serve(router(ctx(accounts.clone(), upstream))).await;
+    let send = |turn_id, input: Value| accounts.local_http.post(format!("{base}/v1/responses"))
+        .bearer_auth("test-key").header("x-codex-turn-metadata", turn("interrupted-chat", turn_id))
+        .json(&json!({"input":input,"stream":true})).send();
+    let mut input = json!([{"role":"user","content":"start"},
+        {"type":"function_call","namespace":"collaboration","name":"spawn_agent","call_id":"spawn",
+         "arguments":"{}"},{"type":"function_call_output","call_id":"spawn","output":"child started"}]);
+    // A completed output item alone is not a completed upstream response.
+    let first = send("original",input.clone()).await.unwrap();
+    let _ = first.bytes().await;
+    input.as_array_mut().unwrap().push(json!({"type":"agent_message","author":"child","recipient":"parent",
+        "content":[{"type":"input_text","text":"new notification"}]}));
+    let conflict = send("original",input).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let fresh = send("new",json!([{"role":"user","content":"results checked, continue"}])).await.unwrap();
+    assert_eq!(fresh.status(), StatusCode::OK);
+    fresh.bytes().await.unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    gw.abort(); server.abort();
+}
+
+#[tokio::test]
 async fn low_quota_new_user_turn_switches_atomically_and_records_selection_evidence() {
     let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
     let chat = binding_key("thread", "low-quota-chat");

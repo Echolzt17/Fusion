@@ -58,7 +58,7 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
         let kind = item["type"].as_str().unwrap_or("message");
         if !item["encrypted_content"].is_null()
                 && (kind != "reasoning" || !item["encrypted_content"].is_string())
-            || !item["encrypted_function_args"].is_null() {
+            || !item["encrypted_function_args"].is_null() || continuity::agent_handoff_key(item).is_some() {
             return Err(BlockReason::EncryptedHistory);
         }
         if item.as_object().is_some_and(|fields| fields.iter().any(|(key, value)|

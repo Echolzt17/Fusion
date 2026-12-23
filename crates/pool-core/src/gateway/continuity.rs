@@ -104,7 +104,19 @@ fn account_references(h: &HeaderMap, v: &Value, keys: &mut Vec<String>) {
 }
 pub(super) fn pin(ctx: &Context, h: &HeaderMap, v: &Value) -> Result<Option<String>> {
     let ids = identities(h, v)?;
-    let required = required(h, v);
+    let mut required = required(h, v);
+    for call in v["input"].as_array().into_iter().flatten() {
+        if let Some(key) = agent_handoff_key(call) {
+            // Older Fusion versions bound the parent call's outer envelope.
+            // Keep that original pin for old parent history. A standalone
+            // child message still needs its own observed output binding.
+            if call["encrypted_content"].as_str().is_none_or(str::is_empty)
+                || ctx.accounts.store.binding(&key)?.is_some()
+            {
+                required.push(key);
+            }
+        }
+    }
     let mut pin = None;
     for (key, must_exist) in ids
         .iter()
@@ -113,6 +125,9 @@ pub(super) fn pin(ctx: &Context, h: &HeaderMap, v: &Value) -> Result<Option<Stri
     {
         let account = ctx.accounts.store.binding(key)?;
         if must_exist && account.is_none() {
+            if key.starts_with("opaque:") {
+                return Err("无法确认这段加密上下文来自哪个账号。本次未发送上游，请回到产生该上下文的任务核对进度".into());
+            }
             return Err(
                 "找不到原上下文或图片引用的账号绑定；请恢复原会话或重新提供本地原图".into(),
             );
@@ -126,9 +141,31 @@ pub(super) fn pin(ctx: &Context, h: &HeaderMap, v: &Value) -> Result<Option<Stri
     }
     Ok(pin)
 }
+
+/// In native collaboration calls the child's encrypted content part can be
+/// carried inside the parent's serialized message argument. Only inspect the
+/// dedicated message field of these tools. Plaintext handoffs need no owner.
+pub(super) fn agent_handoff_key(item: &Value) -> Option<String> {
+    if !collaboration::is_message_call(item) {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Handoff<'a> {
+        #[serde(borrow)]
+        message: std::borrow::Cow<'a, str>,
+    }
+    let handoff: Handoff = serde_json::from_str(item["arguments"].as_str()?).ok()?;
+    // Recognize the opaque base64url envelope emitted by the native client.
+    // Ownership comes from observing upstream output, never from its prefix.
+    let envelope = &handoff.message;
+    (envelope.starts_with("gAAAA")
+        && envelope.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'=')))
+        .then(|| binding_key("opaque", envelope))
+}
 pub(crate) fn output_keys(value: &Value) -> Vec<String> {
     let mut keys = opaque_keys(&value["output"]);
     for item in value["output"].as_array().into_iter().flatten() {
+        keys.extend(agent_handoff_key(item));
         if item["type"] == "image_generation_call" {
             if let Some(id) = item["id"].as_str() {
                 keys.push(binding_key("image_call", id));

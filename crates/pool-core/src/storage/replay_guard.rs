@@ -8,6 +8,7 @@ const VERSION_KEY: &str = "native-replay/version";
 const ENTRY_PREFIX: &str = "native-replay/v1/";
 const MAX_ENTRIES: usize = 20_000;
 const RETENTION_SECS: i64 = 7 * 86400;
+pub(crate) const ALREADY_CLAIMED: &str = "此请求已经发送或执行状态未确认，已阻止客户端自动重放；请先核对原请求结果";
 
 pub struct NativeReplayClaim {
     key: String,
@@ -63,7 +64,7 @@ impl Store {
                 .map_err(|_| "读取请求防重放状态失败")?;
             for key in std::iter::once(key.clone()).chain(legacy.iter().map(|old| format!("{ENTRY_PREFIX}{old}"))) {
                 if lookup.query_row([key], |row| row.get::<_, bool>(0)).map_err(|_| "读取请求防重放状态失败")? {
-                    return Err("此请求已经发送或执行状态未确认，已阻止客户端自动重放；请先核对原请求结果".into());
+                    return Err(ALREADY_CLAIMED.into());
                 }
             }
         }

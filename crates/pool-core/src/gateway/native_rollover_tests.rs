@@ -117,6 +117,89 @@ struct Seen {
     standalone_output: bool,
     old_standalone_id: bool,
 }
+
+#[tokio::test]
+#[ignore = "Actual desktop engine with temporary HOME and a loopback collaboration fixture"]
+async fn actual_native_collaboration_delivers_child_message_to_original_subscription() {
+    let engine = std::env::var("FUSION_NATIVE_ENGINE").expect("verified native engine path");
+    let (_database, accounts) = fixture();
+    add(&accounts, "a"); add(&accounts, "b");
+    let seen = Arc::new(StdMutex::new(Vec::<(String, bool, bool)>::new()));
+    let captured = seen.clone();
+    let envelope = "gAAAA_PUBLIC_NATIVE_COLLABORATION_FIXTURE==";
+    let (upstream, server) = super::tests::serve(Router::new()
+        .route("/models", get(|| async { Json(json!({"models":[]})) }))
+        .route("/responses", post(
+        move |headers: HeaderMap, Json(body): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
+                let meta: Value = serde_json::from_str(headers["x-codex-turn-metadata"].to_str().unwrap()).unwrap();
+                let thread = meta["thread_id"].as_str().unwrap().to_owned();
+                let received = body["input"].as_array().unwrap().iter().filter(|i| i["type"] == "agent_message")
+                    .flat_map(|i| i["content"].as_array().into_iter().flatten())
+                    .any(|p| p["type"] == "encrypted_content" && p["encrypted_content"] == envelope);
+                let feedback = body["input"].as_array().unwrap().iter()
+                    .any(|i| i["type"] == "agent_message" && i["recipient"] == "/root");
+                let (first, child, parent_steps, sequence) = {
+                    let mut seen = captured.lock().unwrap();
+                    let first = seen.is_empty();
+                    let child = seen.first().is_some_and(|(parent, ..)| parent != &thread);
+                    let prior = seen.iter().filter(|(id, ..)| id == &thread).count();
+                    seen.push((thread, received, feedback));
+                    (first, child, prior, seen.len())
+                };
+                let output = if first {
+                    json!({"type":"function_call","id":"fc_fixture","call_id":"fixture_spawn","namespace":"collaboration",
+                        "name":"spawn_agent","arguments":json!({"task_name":"survey","fork_turns":"none","message":envelope}).to_string(),
+                        "encrypted_content":"PUBLIC_OUTER","status":"completed"})
+                } else {
+                    json!({"type":"message","role":"assistant","phase":if !child && parent_steps==1 {"commentary"} else {"final_answer"},"status":"completed",
+                        "id":format!("fixture_message_{sequence}"),
+                        "content":[{"type":"output_text","text":"Public fixture complete.","annotations":[]}]})
+                };
+                let headers = [("content-type","text/event-stream")];
+                let mut events = fixture_events(sequence, vec![output]);
+                if !child && parent_steps == 1 {
+                    let terminal = events.split_off(events.find("event: response.completed").unwrap());
+                    let body = async_stream::stream! {
+                        tokio::time::sleep(Duration::from_millis(750)).await;
+                        yield Ok::<_, std::io::Error>(Bytes::from(events));
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        yield Ok(Bytes::from(terminal));
+                    };
+                    (headers, Body::from_stream(body)).into_response()
+                } else {
+                    (headers, events).into_response()
+                }
+            }
+        }
+    ))).await;
+    let context = super::tests::ctx(accounts.clone(), upstream);
+    context.scheduler.select_account(Some("a".into())).unwrap();
+    let (base, gateway) = super::tests::serve(router(Context { key: "fusion-public-fixture-key".into(), ..context })).await;
+    let (aux, auxiliary) = super::tests::serve(Router::new().fallback(|| async { Json(json!({})) })).await;
+    let root = tempfile::tempdir().unwrap();
+    crate::compatibility::probe::configure(root.path(), base.trim_start_matches("http://").parse().unwrap()).unwrap();
+    let path = root.path().join("config.toml");
+    let mut config: toml_edit::DocumentMut = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    config["chatgpt_base_url"] = toml_edit::value(&aux);
+    config["features"]["multi_agent_v2"] = toml_edit::value(true);
+    std::fs::write(path, config.to_string()).unwrap();
+    let mut native = Native::start(Path::new(&engine), root.path()).await;
+    let thread = native.call("thread/start", json!({"cwd":root.path(),"model":"gpt-6.1-sol",
+        "approvalPolicy":"never","sandbox":"read-only"})).await["thread"]["id"].as_str().unwrap().to_owned();
+    let turn = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Public collaboration fixture."}]})).await;
+    let result = native.turn_result(&thread, turn["turn"]["id"].as_str().unwrap()).await;
+    let statuses: Vec<_> = accounts.store.logs().unwrap().into_iter().map(|log| log.status).collect();
+    assert_eq!(result["status"], "completed", "gateway statuses {statuses:?}");
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|(id, ..)| id != &thread).count(), 1);
+    assert!(calls.iter().any(|(id, received, _)| id != &thread && *received));
+    assert_eq!(calls.iter().filter(|(id, _, feedback)| id == &thread && *feedback).count(), 1);
+    assert!(!statuses.iter().any(|status| status == "continuity_unavailable"));
+    native.close().await; gateway.abort(); server.abort(); auxiliary.abort();
+}
 fn fixture_response(n: usize, summary: bool) -> String {
     let reasoning = json!({"type":"reasoning","id":format!("fixture-reason-{n}"),"summary":[],
         "encrypted_content":if n == 0 { "OLD_ACCOUNT_PRIVATE_REASONING" } else { "NEW_ACCOUNT_PRIVATE_REASONING" }});

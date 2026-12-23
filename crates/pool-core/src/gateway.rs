@@ -32,6 +32,7 @@ type RequestTracking = Option<axum::Extension<runtime::RequestHandle>>;
 pub(crate) mod continuity;
 mod portable;
 mod checkpoint;
+mod collaboration;
 mod response_admission;
 mod business_quota;
 mod replay_guard;
@@ -1420,6 +1421,7 @@ struct Observer {
     quota: Option<business_quota::Snapshot>,
     output_event_observed: bool,
     tool_call_observed: bool,
+    output_item_done: bool,
     failure_signal: Option<(u16, i64)>,
     terminal_event: Option<&'static str>,
     failure_class: Option<&'static str>,
@@ -1477,6 +1479,7 @@ impl Observer {
                     }
                     Some("response.output_item.done") => {
                         bind_output(ctx, &json!({"output":[v["item"].take()]}), account)?;
+                        self.output_item_done = true;
                     }
                     Some("response.failed" | "response.incomplete" | "error") => {
                         self.terminal_event=Some(match v["type"].as_str() { Some("response.failed")=>"failed",Some("response.incomplete")=>"incomplete",_=>"error" });
@@ -1590,11 +1593,15 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     let mut replay = match native_claim(&mut a, &h, &v) { Ok(claim) => claim, Err(response) => return *response };
     let turn = match guard_turn(&mut a, &h, &v) { Ok(turn) => turn, Err(response) => return *response };
     let checkpoint_ids = checkpoint::identities(&h, &v);
-    let reservation = if let Some((_, turn)) = &checkpoint_ids {
+    let reservation = if let Some((chat, turn)) = &checkpoint_ids {
+        a.conversation_key = Some(chat.clone());
         match replay_guard::claim_turn_step(&a.ctx, turn) {
             Ok(claim) => Some(ReplayReservation { ctx: a.ctx.clone(), claim, dispatched: false }),
-            Err(_) => return a.error(StatusCode::CONFLICT, "continuity_unavailable",
-                "原轮次有步骤尚未确认完成，请先核对任务和工具结果。本次未发送上游"),
+            Err(message) if message == crate::storage::replay_guard::ALREADY_CLAIMED => {
+                return a.error(StatusCode::CONFLICT, "continuity_unavailable",
+                    "上一请求的执行结果尚未确认。本次未发送上游。请先核对工具结果，再在原聊天发送新消息，说明从哪一步继续");
+            }
+            Err(message) => return a.error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", &message),
         }
     } else { None };
     let route = match response_route(&mut a, &h, &v) {
@@ -1607,6 +1614,8 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         }
     }
     let stream = v["stream"].as_bool().unwrap_or(false);
+    let mut completion_tail = collaboration::CompletionTail::new(
+        stream && reservation.is_some() && collaboration::awaiting_agent(&v["input"]));
     v["stream"] = json!(true);
     v["store"] = json!(false);
     if v.get("instructions").is_none() { v["instructions"] = json!(""); }
@@ -1971,7 +1980,13 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         let account = lease.account.id.clone();
         let mut lease = Some(lease);
         loop{
-            let next=tokio::select!{_=a.ctx.cancel.cancelled()=>break,r=tokio::time::timeout(IMAGE_TIMEOUT,upstream.next())=>r};
+            let next=tokio::select!{_=a.ctx.cancel.cancelled()=>break,r=tokio::time::timeout(completion_tail.read_timeout(),upstream.next())=>r};
+            if next.is_err() {
+                if let Some(bytes) = completion_tail.flush() {
+                    yield Ok::<Bytes,std::io::Error>(bytes);
+                    continue;
+                }
+            }
             match next{
                 Ok(Some(Ok(b)))=>{
                     a.phase("streaming");
@@ -1982,7 +1997,14 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     }
                     if obs.validated_sse { a.diagnostic.detected_response_type=Some(ResponseType::Sse); }
                     a.response_model=obs.response_model.clone();
-                    if observed.is_err(){a.status="stream_invalid".into();a.diagnostic.failure_stage=Some(FailureStage::EventValidation);a.advice="上游事件格式错误，未自动重放".into();yield Err(std::io::Error::other("codex_pool: invalid upstream stream"));break;}
+                    if observed.is_err() {
+                        a.status = "stream_invalid".into();
+                        a.diagnostic.failure_stage = Some(FailureStage::EventValidation);
+                        a.advice = "上游事件格式错误，未自动重放".into();
+                        if let Some(bytes) = completion_tail.flush() { yield Ok(bytes); }
+                        yield Err(std::io::Error::other("codex_pool: invalid upstream stream"));
+                        break;
+                    }
                     if let Some(x) = a.diagnostic.execution.as_mut() { x.terminal_received |= obs.terminal; }
                     a.usage=obs.usage.clone();
                     if obs.terminal {
@@ -2005,10 +2027,14 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                         // occupied while the client consumes the final buffered bytes.
                         drop(upstream);
                         drop(lease.take());
+                        if let Some(bytes) = completion_tail.flush() { yield Ok(bytes); }
                         yield Ok::<Bytes,std::io::Error>(b);
                         break;
                     }
-                    yield Ok::<Bytes,std::io::Error>(b);
+                    if !completion_tail.hold(&b, obs.output_item_done) {
+                        if let Some(bytes) = completion_tail.flush() { yield Ok(bytes); }
+                        yield Ok::<Bytes,std::io::Error>(b);
+                    }
                 },
                 next=>{
                     if a.ctx.cancel.is_cancelled() {
@@ -2023,6 +2049,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                         };
                         a.note_stream_failure(kind);
                     }
+                    if let Some(bytes) = completion_tail.flush() { yield Ok(bytes); }
                     yield Err(std::io::Error::other("codex_pool: upstream stream interrupted; request not replayed"));break;
                 }
             }

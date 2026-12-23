@@ -6,11 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.32 · Windows 10 / 11 x64**
+**当前版本：1.0.33 · Windows 10 / 11 x64**
 
-[下载 v1.0.32 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.32/Fusion_1.0.32_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.32) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.33 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.33/Fusion_1.0.33_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.33) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.33 修复 Codex 协作 409
+
+修复 Codex 协作时子任务因加密消息归属缺失而被拦截，以及父任务收到子任务回信后偶发的同轮 409。子任务沿用原账号，执行结果不明的步骤继续保留防重放保护。
 
 ## v1.0.32 支持直连登录
 
