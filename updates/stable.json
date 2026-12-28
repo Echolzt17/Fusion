@@ -1,11 +1,11 @@
 {
-  "version": "1.0.33",
-  "notes": "# Fusion 1.0.33\r\n\r\n## 本次重点\r\n\r\n- 修复 Codex 子任务接收加密协作消息时返回 409 的问题。子任务使用原账号发送这条消息。\r\n- 修复父任务收到子任务回信时偶发的同轮 409。上游已完成的步骤可以继续，确实中断且结果不明的步骤仍有防重放保护。\r\n\r\n如果旧版本已经中断了任务，更新后请先核对工具结果及生成的文件，再在原聊天发一条新消息说明从哪一步继续。\r\n",
-  "pub_date": "2026-12-23T10:00:39.259Z",
+  "version": "1.0.34",
+  "notes": "# Fusion 1.0.34\r\n\r\n## 本次重点\r\n\r\n- 新增「本地文件」。选择文件夹建立索引后，可跨月份按文件名、路径或通配符搜索各类文件，批量将视频分配给项目。普通文件夹默认跟踪变化，整盘自动更新需手动开启。\r\n- 「项目月报」支持从项目和公共导出目录筛选样片、成片。按 Windows 修改时间、版本和画面线索推荐成片，核对后批量确认。样片不计入交付，返工单独统计。\r\n- 卡片和列表的项目名旁可直接点击「删除」，详情顶部也有入口。确认会永久清除该项目所有月份的记录，保留磁盘文件和已导出归档。重新扫描会跳过原位置。\r\n\r\n测试版和正式版的工作台数据各自保存。更新后可在正式版选择需要索引的文件夹。\r\n",
+  "pub_date": "2026-12-28T12:10:15.322Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.33/Fusion_1.0.33_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWJiczR6OWQ2N3JUTDM3RzQyWEhKL1B1aSt3Z1BNM09MRVV4N3RQckQxRGlTOEtDbEVCN2hqMFBnL2tadDF1bU5LNkc1endFdU5QWjgxNXkybUluRlFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MDIwMDM0CWZpbGU6RnVzaW9uXzEuMC4zM194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjMzCkErT2ErNG51cVBqY0FWMTZEVGhsR1I2cmxUdTJpZXl6azBqTlZpZWhJNk9TWXllb21PNlBJUnZDNDlGSTJyRXk4MnRPZWVoVzFQclhHTjl6YUQzVUJ3PT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.34/Fusion_1.0.34_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVRUT3dWa05SaHU2aHl2TkErWDVhS05vaTBlZGpESEpvMlkvNFUzaE5hUEZ1aUVTU3JSTHMvQ2psMTFhN3QxSzkvYnBRMU1lSmRyU2VjTU5XVy9DU2dJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDU5Nzk2CWZpbGU6RnVzaW9uXzEuMC4zNF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM0ClVOdHRoUHE0ZnB4MzR1VHpuVXpyYml4UUZkZENpcjg2SjVSampJa1FETFVNczRqd2NOVnlCT0tQTldUWUtKMnpIVDBUeERDSk9ISzJOSmRIU0hQQ0N3PT0K"
     }
   }
 }
