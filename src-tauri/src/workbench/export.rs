@@ -366,12 +366,12 @@ fn unique(names: &mut BTreeSet<String>, value: &str, extension: &str) -> String 
     unreachable!()
 }
 
-struct CopyItem<'a> {
-    video: &'a Video,
+struct CopyItem {
+    video: Video,
     relative: PathBuf,
 }
 
-fn selected_videos<'a>(data: &'a Catalog, report: &MonthReport<'a>) -> Vec<CopyItem<'a>> {
+fn selected_videos<'a>(data: &'a Catalog, report: &MonthReport<'a>) -> Vec<CopyItem> {
     let mut copy_items = Vec::new();
     let categories: BTreeMap<_, _> = data
         .categories
@@ -432,7 +432,7 @@ fn selected_videos<'a>(data: &'a Catalog, report: &MonthReport<'a>) -> Vec<CopyI
             .unwrap_or_default();
         let name = unique(file_names.entry(&project.id).or_default(), base, &extension);
         copy_items.push(CopyItem {
-            video,
+            video: video.clone(),
             relative: project_path.join(name),
         });
     }
@@ -440,11 +440,11 @@ fn selected_videos<'a>(data: &'a Catalog, report: &MonthReport<'a>) -> Vec<CopyI
 }
 
 fn copy_video(
-    item: &CopyItem<'_>,
+    item: &CopyItem,
     stage: &Path,
     mut progress: impl FnMut(u64) -> Result<()>,
 ) -> Result<()> {
-    disk::video_metadata(item.video)?;
+    disk::video_metadata(&item.video)?;
     let target = stage.join(&item.relative);
     fs::create_dir_all(target.parent().ok_or("样片目标路径无效")?)
         .map_err(|_| "无法创建样片文件夹")?;
@@ -528,10 +528,33 @@ pub fn run(
         }
         return Err("已有过多同名月报，请选择其他位置".into());
     }
-    let items = selected_videos(data, &report);
+    let mut items = selected_videos(data, &report);
     let total: u64 = items.iter().map(|item| item.video.size).sum();
-    for item in &items {
-        disk::video_metadata(item.video)?;
+    let mut missing = Vec::new();
+    for item in &mut items {
+        let video = &item.video;
+        progress("正在核验交付版本", 0, total)?;
+        if let Some(paths) = data.review.copies.get(&video.id) {
+            // Only use a replacement whose bytes match the confirmed delivery.
+            if let Some(found) = std::iter::once(&video.path).chain(paths)
+                .filter(|p| disk::checked_path(p, false).is_ok_and(|m| m.len() == video.size))
+                .find_map(|p| disk::read_video(p.clone()).ok().filter(|v| v.hash == video.hash))
+            {
+                item.video = found;
+                continue;
+            }
+        } else if disk::video_metadata(video).is_ok() {
+            continue;
+        } else if let Ok(found) = disk::read_video(video.path.clone()) {
+            if found.hash == video.hash {
+                item.video = found;
+                continue;
+            }
+        }
+        missing.push(video.name.clone());
+    }
+    if !missing.is_empty() {
+        return Err(format!("找不到原交付版本，文件已变化或丢失 · {}", missing.join("、")));
     }
     let stage = Builder::new()
         .prefix(".fusion-workbench-")

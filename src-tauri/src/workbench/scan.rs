@@ -140,7 +140,7 @@ fn group(path: &Path) -> Option<Group> {
     }
 }
 
-fn omit(path: &Path) -> bool {
+pub(super) fn omit(path: &Path) -> bool {
     let name = name(path).to_lowercase();
     let parts = [
         "$recycle.bin",
@@ -198,7 +198,7 @@ fn omit(path: &Path) -> bool {
     parts.contains(&name.as_str()) || name.starts_with(".fusion-workbench-") || archive
 }
 
-fn excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
+pub(super) fn excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
     path.components().any(|component| {
         let component = component.as_os_str().to_string_lossy().to_lowercase();
         [

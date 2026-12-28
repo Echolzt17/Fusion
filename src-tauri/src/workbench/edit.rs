@@ -126,7 +126,12 @@ pub async fn workbench_edit(a: State<'_, Host>, edit: Edit) -> Result<Option<Str
             }
             return Ok(None);
         }
-        bench.edit(&store, |data| apply_edit(data, edit))
+        let discover = matches!(edit, Edit::SaveProject { path: Some(_), .. } | Edit::ResolveCandidate { .. });
+        let result = bench.edit(&store, |data| apply_edit(data, edit))?;
+        if discover {
+            bench.review.request();
+        }
+        Ok(result)
     })
     .await
 }
@@ -221,6 +226,11 @@ pub(super) fn apply_edit(data: &mut Catalog, edit: Edit) -> Result<Option<String
                     })
                 })
                 .transpose()?;
+            if let Some(origin) = &origin {
+                // An explicit re-link supersedes an earlier deletion/ignore.
+                data.ignored.remove(&disk::path_key(&origin.path));
+                data.ignored.remove(&origin.key);
+            }
             let mut new = Project::new(name.clone(), category_id.clone(), created, period.clone());
             let old = if let Some(existing) = existing {
                 project(data, &existing)?
@@ -285,8 +295,13 @@ pub(super) fn apply_edit(data: &mut Catalog, edit: Edit) -> Result<Option<String
         }
         Edit::RemoveProject { id } => {
             let old = data.projects.remove(&id).ok_or("项目已不存在")?;
+            data.review.remove_project(&old);
             for origin in old.origins {
-                data.ignored.insert(disk::path_key(&origin.path));
+                let path = disk::path_key(&origin.path);
+                data.candidates.retain(|_, c| {
+                    c.origin.key != origin.key && disk::path_key(&c.origin.path) != path
+                });
+                data.ignored.insert(path);
                 data.ignored.insert(origin.key);
             }
             data.changes.retain(|_, c| c.project_id != id);

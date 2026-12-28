@@ -1,0 +1,29 @@
+.wb-view-switch { justify-self: start; }
+.wb-files { display: grid; gap: 12px; min-width: 0; }
+.wb-files-header { align-items: flex-start; flex-wrap: wrap; }
+.wb-files-title { min-width: 0; }
+.wb-files-title p { font-size: 12px; margin-block-start: 4px; overflow-wrap: anywhere; }
+.wb-files-status { font-size: 12px; overflow-wrap: anywhere; }
+.wb-auto-status { font-size: 12px; margin-block-start: 10px; flex-wrap: wrap; }
+.wb-auto-status label { gap: 6px; cursor: pointer; white-space: nowrap; }
+.wb-files input[type=checkbox] { width: 14px; height: 14px; margin: 0; padding: 0; flex: none; }
+.wb-auto-status span { color: var(--muted); }
+.wb-files-status:not(:empty) { margin-top: 10px; }
+.wb-files-index > [role=alert], .wb-files-index > [role=status] { margin-top: 8px; }
+.wb-files-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wb-files-filters > input:first-child { flex: 1 1 260px; min-width: 0; }
+.wb-files-filters > input[aria-label="按扩展名筛选"] { width: 142px; }
+.wb-files-path { white-space: nowrap; font-size: 12px; padding-inline: 4px; }
+.wb-files-count { padding-block: 12px 6px; font-size: 12px; }
+.wb-files-empty { padding: 32px 4px 24px; text-align: center; }
+.wb-files-empty p { font-size: 12px; margin-top: 5px; }
+.wb-file { border-top: 1px solid var(--border); display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; padding: 9px 0; align-items: center; }
+.wb-file-kind { padding: 5px 3px; border-radius: 6px; background: var(--subsurface); color: var(--muted); text-align: center; font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
+.wb-file-label { display: grid; min-width: 0; gap: 3px; font-size: 12px; }
+.wb-file-label > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-file-label span, .wb-file-label small { color: var(--muted); }
+.wb-files-pagination { justify-content: center; gap: 12px; margin-top: 12px; font-size: 12px; }
+@media (max-width: 640px) {
+  .wb-file { grid-template-columns: 40px minmax(0, 1fr); }
+  .wb-file > .wb-actions { grid-column: 2; }
+}

@@ -30,12 +30,12 @@ export function Categories({ categories, value, onChange, label = '工作类型'
   </div>;
 }
 
-export function ProjectSelect({ projects, value, onChange, label = '关联项目' }: {
-  projects: ProjectIndex[]; value: string; onChange: (id: string) => void; label?: string;
+export function ProjectSelect({ projects, value, onChange, label = '关联项目', optional = false }: {
+  projects: ProjectIndex[]; value: string; onChange: (id: string) => void; label?: string; optional?: boolean;
 }) {
   return <div className="wb-field"><span>{label}</span>
-    <RecordSelector compact closeOnSelect required align="start" label={label} value={value} onChange={onChange} options={[
-      { value: '', label: '选择项目' },
+    <RecordSelector compact closeOnSelect required={!optional} align="start" label={label} value={value} onChange={onChange} options={[
+      { value: '', label: optional ? '暂不分配' : '选择项目' },
       ...projects.map(project => ({ value: project.id, label: project.month ? `${project.name} · ${project.month}` : project.name })),
     ]} />
   </div>;
@@ -89,10 +89,10 @@ function DetailFields({ value, onChange, contacts, inherit = false }: {
 export type Pick = (kind: 'scan' | 'project' | 'destination' | 'video') => Promise<string[]>;
 export type Commit = (edit: Edit) => Promise<string | null | undefined>;
 type KeepResult = { saved: (id?: string) => void };
-export function ProjectForm({ project, month, categories, contacts, choose, save, saved }: KeepResult & {
-  project?: Project; month: string; categories: Category[]; contacts: Contacts; choose: Pick; save: Commit;
+export function ProjectForm({ project, suggestedName, month, categories, contacts, choose, save, saved }: KeepResult & {
+  project?: Project; suggestedName?: string; month: string; categories: Category[]; contacts: Contacts; choose: Pick; save: Commit;
 }) {
-  const [name, setName] = useState(project?.name ?? '');
+  const [name, setName] = useState(project?.name ?? suggestedName ?? '');
   const [category, setCategory] = useState(project?.categoryId ?? 'other');
   const [creation, setCreation] = useState(project?.created ?? '');
   const [period, setPeriod] = useState(project?.month ?? month);

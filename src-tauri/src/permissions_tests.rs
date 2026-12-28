@@ -62,6 +62,7 @@ api_fixture_commands!(api_sources, save_api_source, remove_api_source, check_api
 api_fixture_commands!(claude_pool_status,claude_pool_login,claude_pool_cancel_login,claude_pool_start,claude_pool_stop,claude_pool_account);
 api_fixture_commands!(doubao_pool_status, doubao_pool_action);
 api_fixture_commands!(workbench_snapshot, workbench_status, workbench_project, workbench_scan, workbench_pick, workbench_edit, workbench_add_videos, workbench_open, workbench_thumbnail, workbench_export, workbench_cancel_export);
+api_fixture_commands!(workbench_review, workbench_files_status, workbench_files_action, workbench_files_search, workbench_files_reveal);
 api_fixture_commands!(local_projects_status, restore_local_projects, open_local_chat);
 api_fixture_commands!(network_status, network_import, network_refresh, network_remove,
     network_save_settings, network_select, network_select_subscription, network_check,network_cancel_check, network_set_enabled, network_retry);
@@ -94,6 +95,7 @@ fn widget_cannot_invoke_account_configuration_or_exit_commands() {
             usage_dashboard,
             doubao_pool_status, doubao_pool_action,
             workbench_snapshot, workbench_status, workbench_project, workbench_scan, workbench_pick, workbench_edit, workbench_add_videos, workbench_open, workbench_thumbnail, workbench_export, workbench_cancel_export,
+            workbench_review, workbench_files_status, workbench_files_action, workbench_files_search, workbench_files_reveal,
             local_projects_status, restore_local_projects, open_local_chat,
             update_status, check_update, install_update, dismiss_update_prompt, open_update_repair, open_project_repository,
             login,
@@ -140,6 +142,7 @@ fn widget_cannot_invoke_account_configuration_or_exit_commands() {
         "handoff_chats","handoff_prepare","handoff_create","handoff_send","handoff_status","handoff_cancel","handoff_open",
         "usage_dashboard",
         "workbench_snapshot", "workbench_status", "workbench_project", "workbench_scan", "workbench_pick", "workbench_edit", "workbench_add_videos", "workbench_open", "workbench_thumbnail", "workbench_export", "workbench_cancel_export",
+        "workbench_review", "workbench_files_status", "workbench_files_action", "workbench_files_search", "workbench_files_reveal",
         "local_projects_status", "restore_local_projects", "open_local_chat",
         "update_status", "check_update", "install_update", "dismiss_update_prompt", "open_update_repair", "open_project_repository",
         "login",

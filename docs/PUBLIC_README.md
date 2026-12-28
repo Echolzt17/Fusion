@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.33 · Windows 10 / 11 x64**
+**当前版本：1.0.34 · Windows 10 / 11 x64**
 
-[下载 v1.0.33 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.33/Fusion_1.0.33_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.33) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.34 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.34/Fusion_1.0.34_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.34) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.34 工作台文件搜索和成片核对
+
+- 在「本地文件」选择文件夹建立索引，按名称、路径或 `年会 *.mp4` 搜索各类文件。新选普通文件夹默认跟踪变化，整盘自动更新可单独开启。
+- 在「项目月报」识别项目，再展开「核对视频」。可添加公共导出目录。按文件修改时间和版本线索预选成片，有歧义时可核对。只有样片的项目显示待定稿。确认后按交付条数统计，返工另记。
+- 项目卡片、列表及详情都能删除项目。确认后清除该项目所有月份的记录，保留本地文件和已导出的归档。重新扫描会跳过原位置。手动添加目录可重新收录，无法恢复已删除的记录。
 
 ## v1.0.33 修复 Codex 协作 409
 

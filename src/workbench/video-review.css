@@ -1,0 +1,32 @@
+.wb-review { overflow-wrap: anywhere; font-size: 13px; }
+.wb-review:not([hidden]), .wb-review-settings, .wb-review-list, .wb-review-list article, .wb-review-item { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.wb-review h2 small { font-size: 11px; font-weight: 500; color: var(--muted); margin-left: 6px; vertical-align: middle; }
+.wb-review p { margin: 3px 0 0; font-size: 12px; line-height: 1.6; }
+.wb-review .wb-review-warning { color: var(--text); }
+.wb-review .wb-row > * { min-width: 0; max-width: 100%; }
+.wb-review-settings, .wb-review-tools, .wb-review-commit, .wb-review-list article { padding-top: 12px; border-top: 1px solid var(--border); }
+.wb-review label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.wb-review label input { margin: 0; }
+.wb-review input[type="checkbox"] { width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }
+.wb-review .wb-segment { gap: 2px; }
+.wb-review-commit { line-height: 1.9; }
+.wb-review-commit label { margin-top: 6px; font-size: 12px; }
+.wb-review-commit strong, .wb-review .role-new, .wb-review .role-draft { color: var(--wb-accent); }
+.wb-review-commit .primary { margin-left: auto; }
+.wb-review-list { gap: 16px; }
+.wb-review-item { padding: 12px; gap: 5px; border: 1px solid var(--border); background: var(--subsurface); border-radius: 12px; }
+.wb-review-item.is-chosen { background: color-mix(in srgb, var(--wb-accent) 4%, var(--surface)); border-color: color-mix(in srgb, var(--wb-accent) 33%, var(--border)); }
+.wb-review-role { font-size: 11px; font-weight: 600; padding: 3px 7px; border-radius: 6px; color: var(--muted); background: var(--surface); }
+.wb-review-item .wb-mini { margin-left: auto; }
+.wb-review summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 3px 0; }
+.wb-review details .wb-review-item { margin-top: 8px; }
+.wb-review-edit { margin-top: 5px; font-size: 12px; }
+.wb-review-edit .record-selector { max-width: min(210px, 100%); }
+.wb-review input[type=date], .wb-review input[type=month] { padding: 5px 7px; min-height: 32px; }
+.wb-review .wb-review-tools input[type=search] { flex: 1 1 150px; }
+.wb .wb-drafts { font-size: 12px; color: var(--wb-accent); }
+@media (max-width: 600px) {
+  .wb-review .wb-row { gap: 6px; }
+  .wb-review .wb-segment { display: flex; flex-wrap: wrap; }
+  .wb-review-commit .primary { width: 100%; }
+}

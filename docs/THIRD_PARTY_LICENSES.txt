@@ -1,4 +1,4 @@
-Fusion 1.0.33 — third-party license materials
+Fusion 1.0.34 — third-party license materials
 
 Generated from the locked Windows x64 dependency tree (including build dependencies conservatively) and npm runtime dependencies. This inventory does not claim every build dependency is embedded in the executable. Upstream source archives are linked per exact version. No dependency source files were modified. The Tauri installer template changes are described in THIRD_PARTY_NOTICES.md.
 
@@ -652,10 +652,20 @@ License expression: MIT
 Source: https://crates.io/api/v1/crates/new_debug_unreachable/1.0.6/download
 License texts: 110
 
+notify-types@2.3.1
+License expression: MIT OR Apache-2.0
+Source: https://crates.io/api/v1/crates/notify-types/2.3.1/download
+License texts: 111, 112
+
+notify@9.0.1
+License expression: CC0-1.0
+Source: https://crates.io/api/v1/crates/notify/9.0.1/download
+License texts: 113
+
 num-conv@0.2.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/num-conv/0.2.2/download
-License texts: 55, 111
+License texts: 55, 114
 
 num-traits@0.2.19
 License expression: MIT OR Apache-2.0
@@ -670,12 +680,12 @@ License texts: 4, 3
 open@5.4.5
 License expression: MIT
 Source: https://crates.io/api/v1/crates/open/5.4.5/download
-License texts: 112
+License texts: 115
 
 option-ext@0.2.0
 License expression: MPL-2.0
 Source: https://crates.io/api/v1/crates/option-ext/0.2.0/download
-License texts: 113
+License texts: 116
 
 parking_lot_core@0.9.12
 License expression: MIT OR Apache-2.0
@@ -695,27 +705,27 @@ License texts: 4, 86
 phf_codegen@0.13.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/phf_codegen/0.13.1/download
-License texts: 114
+License texts: 117
 
 phf_generator@0.13.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/phf_generator/0.13.1/download
-License texts: 114
+License texts: 117
 
 phf_macros@0.13.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/phf_macros/0.13.1/download
-License texts: 114
+License texts: 117
 
 phf_shared@0.13.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/phf_shared/0.13.1/download
-License texts: 114
+License texts: 117
 
 phf@0.13.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/phf/0.13.1/download
-License texts: 114
+License texts: 117
 
 pin-project-lite@0.2.17
 License expression: Apache-2.0 OR MIT
@@ -730,12 +740,12 @@ License texts: 4, 27
 plist@1.10.3
 License expression: MIT
 Source: https://crates.io/api/v1/crates/plist/1.10.3/download
-License texts: 115
+License texts: 118
 
 png@0.18.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/png/0.18.1/download
-License texts: 4, 116
+License texts: 4, 119
 
 potential_utf@0.1.6
 License expression: Unicode-3.0
@@ -745,12 +755,12 @@ License texts: 83
 powerfmt@0.2.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/powerfmt/0.2.1/download
-License texts: 117, 118
+License texts: 120, 121
 
 precomputed-hash@0.1.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/precomputed-hash/0.1.1/download
-License texts: 119
+License texts: 122
 
 proc-macro2@1.0.107
 License expression: MIT OR Apache-2.0
@@ -760,7 +770,7 @@ License texts: 10, 3
 quick-xml@0.42.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/quick-xml/0.42.0/download
-License texts: 120
+License texts: 123
 
 quote@1.0.47
 License expression: MIT OR Apache-2.0
@@ -770,7 +780,7 @@ License texts: 10, 3
 raw-window-handle@0.6.2
 License expression: MIT OR Apache-2.0 OR Zlib
 Source: https://crates.io/api/v1/crates/raw-window-handle/0.6.2/download
-License texts: 55, 121, 122
+License texts: 55, 124, 125
 
 regex-automata@0.4.18
 License expression: MIT OR Apache-2.0
@@ -790,17 +800,17 @@ License texts: 4, 20
 reqwest@0.12.28
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/reqwest/0.12.28/download
-License texts: 123, 124
+License texts: 126, 127
 
 reqwest@0.13.5
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/reqwest/0.13.5/download
-License texts: 123, 125
+License texts: 126, 128
 
 ring@0.17.14
 License expression: Apache-2.0 AND ISC
 Source: https://crates.io/api/v1/crates/ring/0.17.14/download
-License texts: 126, 127, 128
+License texts: 129, 130, 131
 
 rusqlite@0.32.1
 License expression: MIT
@@ -810,7 +820,7 @@ License texts: 98
 rust_xlsxwriter@0.106.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/rust_xlsxwriter/0.106.0/download
-License texts: 129, 130
+License texts: 132, 133
 
 rustc_version@0.4.1
 License expression: MIT OR Apache-2.0
@@ -825,22 +835,22 @@ License texts: 10, 3
 rustls-native-certs@0.8.5
 License expression: Apache-2.0 OR ISC OR MIT
 Source: https://crates.io/api/v1/crates/rustls-native-certs/0.8.5/download
-License texts: 131, 4, 78, 79
+License texts: 134, 4, 78, 79
 
 rustls-pki-types@1.15.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/rustls-pki-types/1.15.1/download
-License texts: 132, 133
+License texts: 135, 136
 
 rustls-platform-verifier@0.7.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/rustls-platform-verifier/0.7.1/download
-License texts: 134, 135
+License texts: 137, 138
 
 rustls-webpki@0.103.16
 License expression: ISC
 Source: https://crates.io/api/v1/crates/rustls-webpki/0.103.16/download
-License texts: 136
+License texts: 139
 
 rustls@0.23.46
 License expression: Apache-2.0 OR ISC OR MIT
@@ -855,37 +865,37 @@ License texts: 10, 3
 ryu@1.0.23
 License expression: Apache-2.0 OR BSL-1.0
 Source: https://crates.io/api/v1/crates/ryu/1.0.23/download
-License texts: 10, 137
+License texts: 10, 140
 
 same-file@1.0.6
 License expression: Unlicense/MIT
 Source: https://crates.io/api/v1/crates/same-file/1.0.6/download
-License texts: 6, 138
+License texts: 6, 141
 
 schannel@0.1.30
 License expression: MIT
 Source: https://crates.io/api/v1/crates/schannel/0.1.30/download
-License texts: 139
+License texts: 142
 
 schemars_derive@0.8.22
 License expression: MIT
 Source: https://crates.io/api/v1/crates/schemars_derive/0.8.22/download
-License texts: 140
+License texts: 143
 
 schemars@0.8.22
 License expression: MIT
 Source: https://crates.io/api/v1/crates/schemars/0.8.22/download
-License texts: 140
+License texts: 143
 
 scopeguard@1.2.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/scopeguard/1.2.0/download
-License texts: 4, 141
+License texts: 4, 144
 
 selectors@0.38.0
 License expression: MPL-2.0
 Source: https://crates.io/api/v1/crates/selectors/0.38.0/download
-License texts: 142
+License texts: 145
 
 semver@1.0.28
 License expression: MIT OR Apache-2.0
@@ -925,32 +935,32 @@ License texts: 10, 3
 serde_spanned@0.6.9
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serde_spanned/0.6.9/download
-License texts: 35, 143
+License texts: 35, 146
 
 serde_spanned@1.1.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serde_spanned/1.1.2/download
-License texts: 144, 143
+License texts: 147, 146
 
 serde_urlencoded@0.7.1
 License expression: MIT/Apache-2.0
 Source: https://crates.io/api/v1/crates/serde_urlencoded/0.7.1/download
-License texts: 10, 145
+License texts: 10, 148
 
 serde_with_macros@3.24.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serde_with_macros/3.24.0/download
-License texts: 4, 146
+License texts: 4, 149
 
 serde_with@3.24.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serde_with/3.24.0/download
-License texts: 4, 146
+License texts: 4, 149
 
 serde_yaml_ng@0.10.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/serde_yaml_ng/0.10.0/download
-License texts: 147
+License texts: 150
 
 serde-untagged@0.1.9
 License expression: MIT OR Apache-2.0
@@ -965,12 +975,12 @@ License texts: 10, 3
 serialize-to-javascript-impl@0.1.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serialize-to-javascript-impl/0.1.2/download
-License texts: 134, 148
+License texts: 137, 151
 
 serialize-to-javascript@0.1.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/serialize-to-javascript/0.1.2/download
-License texts: 134, 148
+License texts: 137, 151
 
 servo_arc@0.4.3
 License expression: MIT OR Apache-2.0
@@ -980,32 +990,32 @@ License texts: 4, 3
 sha2@0.10.9
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/sha2/0.10.9/download
-License texts: 21, 149
+License texts: 21, 152
 
 shlex@2.0.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/shlex/2.0.1/download
-License texts: 150, 151
+License texts: 153, 154
 
 simd-adler32@0.3.10
 License expression: MIT
 Source: https://crates.io/api/v1/crates/simd-adler32/0.3.10/download
-License texts: 152
+License texts: 155
 
 siphasher@1.0.4
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/siphasher/1.0.4/download
-License texts: 153, 134, 154
+License texts: 156, 137, 157
 
 slab@0.4.12
 License expression: MIT
 Source: https://crates.io/api/v1/crates/slab/0.4.12/download
-License texts: 155
+License texts: 158
 
 smallvec@1.16.4
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/smallvec/1.16.4/download
-License texts: 4, 156
+License texts: 4, 159
 
 socket2@0.6.5
 License expression: MIT OR Apache-2.0
@@ -1015,37 +1025,37 @@ License texts: 4, 27
 softbuffer@0.4.8
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/softbuffer/0.4.8/download
-License texts: 157, 158
+License texts: 160, 161
 
 stable_deref_trait@1.2.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/stable_deref_trait/1.2.1/download
-License texts: 4, 159
+License texts: 4, 162
 
 static_vcruntime@3.0.0
 License expression: MIT OR Apache-2.0 OR Zlib
 Source: https://crates.io/api/v1/crates/static_vcruntime/3.0.0/download
-License texts: 160, 161, 162, 163
+License texts: 163, 164, 165, 166
 
 string_cache_codegen@0.6.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/string_cache_codegen/0.6.1/download
-License texts: 4, 164
+License texts: 4, 167
 
 string_cache@0.9.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/string_cache/0.9.0/download
-License texts: 4, 164
+License texts: 4, 167
 
 strsim@0.11.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/strsim/0.11.1/download
-License texts: 165
+License texts: 168
 
 subtle@2.6.1
 License expression: BSD-3-Clause
 Source: https://crates.io/api/v1/crates/subtle/2.6.1/download
-License texts: 166
+License texts: 169
 
 syn@2.0.119
 License expression: MIT OR Apache-2.0
@@ -1065,82 +1075,82 @@ License texts: 55
 synstructure@0.14.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/synstructure/0.14.0/download
-License texts: 167
+License texts: 170
 
 tao@0.37.2
 License expression: Apache-2.0
 Source: https://crates.io/api/v1/crates/tao/0.37.2/download
-License texts: 35, 168
+License texts: 35, 171
 
 tauri-build@2.7.4
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-build/2.7.4/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-codegen@2.7.4
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-codegen/2.7.4/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-macros@2.7.4
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-macros/2.7.4/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-plugin-opener@2.7.2
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-plugin-opener/2.7.2/download
-License texts: 170, 55, 169
+License texts: 173, 55, 172
 
 tauri-plugin-single-instance@2.5.5
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-plugin-single-instance/2.5.5/download
-License texts: 170, 55, 171
+License texts: 173, 55, 174
 
 tauri-plugin-updater@2.14.1
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-plugin-updater/2.14.1/download
-License texts: 170, 55, 169
+License texts: 173, 55, 172
 
 tauri-plugin@2.7.2
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-plugin/2.7.2/download
-License texts: 172
+License texts: 175
 
 tauri-runtime-wry@2.12.3
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-runtime-wry/2.12.3/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-runtime@2.12.2
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-runtime/2.12.2/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-utils@2.10.2
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri-utils/2.10.2/download
-License texts: 55, 169
+License texts: 55, 172
 
 tauri-winres@0.3.7
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tauri-winres/0.3.7/download
-License texts: 173
+License texts: 176
 
 tauri@2.12.5
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/tauri/2.12.5/download
-License texts: 55, 169
+License texts: 55, 172
 
 tempfile@3.27.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/tempfile/3.27.0/download
-License texts: 4, 174
+License texts: 4, 177
 
 tendril@0.5.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/tendril/0.5.1/download
-License texts: 4, 175
+License texts: 4, 178
 
 thiserror-impl@2.0.21
 License expression: MIT OR Apache-2.0
@@ -1155,17 +1165,17 @@ License texts: 10, 3
 time-core@0.1.9
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/time-core/0.1.9/download
-License texts: 55, 176
+License texts: 55, 179
 
 time-macros@0.2.32
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/time-macros/0.2.32/download
-License texts: 55, 176
+License texts: 55, 179
 
 time@0.3.55
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/time/0.3.55/download
-License texts: 55, 176
+License texts: 55, 179
 
 tinystr@0.8.5
 License expression: Unicode-3.0
@@ -1175,102 +1185,102 @@ License texts: 83
 tokio-macros@2.7.2
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tokio-macros/2.7.2/download
-License texts: 177
+License texts: 180
 
 tokio-rustls@0.26.6
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/tokio-rustls/0.26.6/download
-License texts: 178, 179
+License texts: 181, 182
 
 tokio-util@0.7.20
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tokio-util/0.7.20/download
-License texts: 180
+License texts: 183
 
 tokio@1.54.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tokio/1.54.1/download
-License texts: 180
+License texts: 183
 
 toml_datetime@0.6.11
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_datetime/0.6.11/download
-License texts: 35, 143
+License texts: 35, 146
 
 toml_datetime@1.1.2+spec-1.1.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_datetime/1.1.2+spec-1.1.0/download
-License texts: 144, 143
+License texts: 147, 146
 
 toml_edit@0.22.27
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_edit/0.22.27/download
-License texts: 35, 143
+License texts: 35, 146
 
 toml_parser@1.1.5+spec-1.1.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_parser/1.1.5+spec-1.1.0/download
-License texts: 144, 143
+License texts: 147, 146
 
 toml_write@0.1.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_write/0.1.2/download
-License texts: 35, 143
+License texts: 35, 146
 
 toml_writer@1.1.3+spec-1.1.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml_writer/1.1.3+spec-1.1.0/download
-License texts: 144, 143
+License texts: 147, 146
 
 toml@1.1.8+spec-1.1.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/toml/1.1.8+spec-1.1.0/download
-License texts: 144, 143
+License texts: 147, 146
 
 tower-http@0.6.11
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tower-http/0.6.11/download
-License texts: 181
+License texts: 184
 
 tower-layer@0.3.3
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tower-layer/0.3.3/download
-License texts: 182
+License texts: 185
 
 tower-service@0.3.3
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tower-service/0.3.3/download
-License texts: 182
+License texts: 185
 
 tower@0.5.3
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tower/0.5.3/download
-License texts: 182
+License texts: 185
 
 tracing-attributes@0.1.31
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tracing-attributes/0.1.31/download
-License texts: 183
+License texts: 186
 
 tracing-core@0.1.36
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tracing-core/0.1.36/download
-License texts: 183
+License texts: 186
 
 tracing@0.1.44
 License expression: MIT
 Source: https://crates.io/api/v1/crates/tracing/0.1.44/download
-License texts: 183
+License texts: 186
 
 tray-icon@0.25.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/tray-icon/0.25.1/download
-License texts: 4, 108, 184
+License texts: 4, 108, 187
 
 try-lock@0.2.5
 License expression: MIT
 Source: https://crates.io/api/v1/crates/try-lock/0.2.5/download
-License texts: 185
+License texts: 188
 
 typed-path@0.13.0
 License expression: MIT OR Apache-2.0
@@ -1285,17 +1295,17 @@ License texts: 10, 3
 typenum@1.20.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/typenum/1.20.1/download
-License texts: 186, 187, 188
+License texts: 189, 190, 191
 
 unicode-ident@1.0.27
 License expression: (MIT OR Apache-2.0) AND Unicode-3.0
 Source: https://crates.io/api/v1/crates/unicode-ident/1.0.27/download
-License texts: 10, 3, 189
+License texts: 10, 3, 192
 
 unicode-segmentation@1.13.3
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/unicode-segmentation/1.13.3/download
-License texts: 190, 4, 61
+License texts: 193, 4, 61
 
 unsafe-libyaml@0.2.11
 License expression: MIT
@@ -1305,7 +1315,7 @@ License texts: 3
 untrusted@0.9.0
 License expression: ISC
 Source: https://crates.io/api/v1/crates/untrusted/0.9.0/download
-License texts: 191
+License texts: 194
 
 url@2.5.8
 License expression: MIT OR Apache-2.0
@@ -1315,37 +1325,37 @@ License texts: 4, 86
 urlpattern@0.6.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/urlpattern/0.6.0/download
-License texts: 192
+License texts: 195
 
 utf8_iter@1.0.4
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/utf8_iter/1.0.4/download
-License texts: 193, 134, 194
+License texts: 196, 137, 197
 
 uuid@1.29.0
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/uuid/1.29.0/download
-License texts: 4, 195
+License texts: 4, 198
 
 vcpkg@0.2.15
 License expression: MIT/Apache-2.0
 Source: https://crates.io/api/v1/crates/vcpkg/0.2.15/download
-License texts: 4, 196
+License texts: 4, 199
 
 version_check@0.9.5
 License expression: MIT/Apache-2.0
 Source: https://crates.io/api/v1/crates/version_check/0.9.5/download
-License texts: 4, 197
+License texts: 4, 200
 
 vswhom-sys@0.1.3
 License expression: MIT
 Source: https://crates.io/api/v1/crates/vswhom-sys/0.1.3/download
-License texts: 198
+License texts: 201
 
 vswhom@0.1.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/vswhom/0.1.0/download
-License texts: 198
+License texts: 201
 
 walkdir@2.5.0
 License expression: Unlicense/MIT
@@ -1355,7 +1365,7 @@ License texts: 6, 7
 want@0.3.2
 License expression: MIT
 Source: https://crates.io/api/v1/crates/want/0.3.2/download
-License texts: 199
+License texts: 202
 
 web_atoms@0.2.6
 License expression: MIT OR Apache-2.0
@@ -1365,137 +1375,147 @@ License texts: 4, 71
 web-time@1.1.0
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/web-time/1.1.0/download
-License texts: 200, 201
+License texts: 203, 204
 
 webview2-com-macros@0.8.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/webview2-com-macros/0.8.1/download
-License texts: 202
+License texts: 205
 
 webview2-com-sys@0.39.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/webview2-com-sys/0.39.1/download
-License texts: 203
+License texts: 206
 
 webview2-com@0.39.1
 License expression: MIT
 Source: https://crates.io/api/v1/crates/webview2-com/0.39.1/download
-License texts: 203
+License texts: 206
 
 winapi-util@0.1.11
 License expression: Unlicense OR MIT
 Source: https://crates.io/api/v1/crates/winapi-util/0.1.11/download
-License texts: 6, 138
+License texts: 6, 141
 
 winapi@0.3.9
 License expression: MIT/Apache-2.0
 Source: https://crates.io/api/v1/crates/winapi/0.3.9/download
-License texts: 35, 204
+License texts: 35, 207
 
 window-vibrancy@0.8.1
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/window-vibrancy/0.8.1/download
-License texts: 4, 205, 206
+License texts: 4, 208, 209
 
 windows_x86_64_msvc@0.53.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows_x86_64_msvc/0.53.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-collections@0.3.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-collections/0.3.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-core@0.62.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-core/0.62.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-future@0.3.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-future/0.3.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-implement@0.60.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-implement/0.60.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-interface@0.59.3
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-interface/0.59.3/download
-License texts: 207, 208
+License texts: 210, 211
+
+windows-link@0.101.0
+License expression: MIT OR Apache-2.0
+Source: https://crates.io/api/v1/crates/windows-link/0.101.0/download
+License texts: 210, 211
 
 windows-link@0.2.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-link/0.2.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-numerics@0.3.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-numerics/0.3.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-registry@0.6.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-registry/0.6.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-result@0.4.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-result/0.4.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-strings@0.5.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-strings/0.5.1/download
-License texts: 207, 208
+License texts: 210, 211
+
+windows-sys@0.101.0
+License expression: MIT OR Apache-2.0
+Source: https://crates.io/api/v1/crates/windows-sys/0.101.0/download
+License texts: 210, 211
 
 windows-sys@0.60.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-sys/0.60.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-sys@0.61.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-sys/0.61.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-targets@0.53.5
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-targets/0.53.5/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-threading@0.2.1
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-threading/0.2.1/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows-version@0.1.7
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows-version/0.1.7/download
-License texts: 207, 208
+License texts: 210, 211
 
 windows@0.62.2
 License expression: MIT OR Apache-2.0
 Source: https://crates.io/api/v1/crates/windows/0.62.2/download
-License texts: 207, 208
+License texts: 210, 211
 
 winnow@0.7.15
 License expression: MIT
 Source: https://crates.io/api/v1/crates/winnow/0.7.15/download
-License texts: 209
+License texts: 212
 
 winnow@1.0.4
 License expression: MIT
 Source: https://crates.io/api/v1/crates/winnow/1.0.4/download
-License texts: 209
+License texts: 212
 
 winreg@0.56.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/winreg/0.56.0/download
-License texts: 210
+License texts: 213
 
 writeable@0.6.4
 License expression: Unicode-3.0
@@ -1505,7 +1525,12 @@ License texts: 83
 wry@0.57.1
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/wry/0.57.1/download
-License texts: 4, 211, 212
+License texts: 4, 214, 215
+
+xxhash-rust@0.8.21
+License expression: BSL-1.0
+Source: https://crates.io/api/v1/crates/xxhash-rust/0.8.21/download
+License texts: 140
 
 yoke-derive@0.8.4
 License expression: Unicode-3.0
@@ -1520,7 +1545,7 @@ License texts: 83
 zerocopy@0.8.63
 License expression: BSD-2-Clause OR Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/zerocopy/0.8.63/download
-License texts: 213, 214, 215
+License texts: 216, 217, 218
 
 zerofrom-derive@0.1.8
 License expression: Unicode-3.0
@@ -1535,12 +1560,12 @@ License texts: 83
 zeroize_derive@1.5.0
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/zeroize_derive/1.5.0/download
-License texts: 134, 216
+License texts: 137, 219
 
 zeroize@1.9.1
 License expression: Apache-2.0 OR MIT
 Source: https://crates.io/api/v1/crates/zeroize/1.9.1/download
-License texts: 134, 217
+License texts: 137, 220
 
 zerotrie@0.2.5
 License expression: Unicode-3.0
@@ -1560,12 +1585,12 @@ License texts: 83
 zip@9.9.0
 License expression: MIT
 Source: https://crates.io/api/v1/crates/zip/9.9.0/download
-License texts: 218
+License texts: 221
 
 zlib-rs@0.6.8
 License expression: Zlib
 Source: https://crates.io/api/v1/crates/zlib-rs/0.6.8/download
-License texts: 219
+License texts: 222
 
 zmij@1.0.23
 License expression: MIT
@@ -1575,52 +1600,52 @@ License texts: 3
 zopfli@0.8.4
 License expression: Apache-2.0
 Source: https://crates.io/api/v1/crates/zopfli/0.8.4/download
-License texts: 220
+License texts: 223
 
 @tauri-apps/api@2.12.4
 License expression: Apache-2.0 OR MIT
 Source: https://registry.npmjs.org/@tauri-apps/api/-/api-2.12.4.tgz
-License texts: 55, 169, 221
+License texts: 55, 172, 224
 
 react@19.3.1
 License expression: MIT
 Source: https://registry.npmjs.org/react/-/react-19.3.1.tgz
-License texts: 222
+License texts: 225
 
 react-dom@19.3.1
 License expression: MIT
 Source: https://registry.npmjs.org/react-dom/-/react-dom-19.3.1.tgz
-License texts: 222
+License texts: 225
 
 scheduler@0.28.0
 License expression: MIT
 Source: https://registry.npmjs.org/scheduler/-/scheduler-0.28.0.tgz
-License texts: 222
+License texts: 225
 
 Tauri NSIS template@2.12.4
 License expression: MIT OR Apache-2.0
 Source: https://github.com/tauri-apps/tauri/blob/993038c49185307dfc895ab7657d77ca0d5ed7c7/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
-License texts: 223
+License texts: 226
 
 Inter@4.1
 License expression: OFL-1.1
 Source: https://github.com/rsms/inter/tree/v4.1
-License texts: 224
+License texts: 227
 
 Source Han Sans@2.005
 License expression: OFL-1.1
 Source: https://github.com/adobe-fonts/source-han-sans/tree/2.005R
-License texts: 225
+License texts: 228
 
 Poppins SemiBold Latin@4.004
 License expression: OFL-1.1
 Source: https://fonts.gstatic.com/s/poppins/v24/pxiByp8kv8JHgFVrLEj6Z1xlFQ.woff2
-License texts: 226
+License texts: 229
 
 mihomo@1.19.33
 License expression: GPL-3.0
 Source: https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.33.zip
-License texts: 227
+License texts: 230
 
 ===== LICENSE TEXT 1 =====
 
@@ -8879,6 +8904,282 @@ DEALINGS IN THE SOFTWARE.
 
 ===== LICENSE TEXT 111 =====
 
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright 2023 Notify Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+===== LICENSE TEXT 112 =====
+
+Copyright (c) 2023 Notify Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+===== LICENSE TEXT 113 =====
+
+Creative Commons CC0 1.0 Universal
+
+<<beginOptional;name=ccOptionalIntro>> CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED HEREUNDER.  <<endOptional>>
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer exclusive Copyright and Related Rights (defined below) upon the creator and subsequent owner(s) (each and all, an "owner") of an original work of authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for the purpose of contributing to a commons of creative, cultural and scientific works ("Commons") that the public can reliably and without fear of later claims of infringement build upon, modify, incorporate in other works, reuse and redistribute as freely as possible in any form whatsoever and for any purposes, including without limitation commercial purposes. These owners may contribute to the Commons to promote the ideal of a free culture and the further production of creative, cultural and scientific works, or to gain reputation or greater distribution for their Work in part through the use and efforts of others.
+
+For these and/or other purposes and motivations, and without any expectation of additional consideration or compensation, the person associating CC0 with a Work (the "Affirmer"), to the extent that he or she is an owner of Copyright and Related Rights in the Work, voluntarily elects to apply CC0 to the Work and publicly distribute the Work under its terms, with knowledge of his or her Copyright and Related Rights in the Work and the meaning and intended legal effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be protected by copyright and related or neighboring rights ("Copyright and Related Rights"). Copyright and Related Rights include, but are not limited to, the following:
+
+     i. the right to reproduce, adapt, distribute, perform, display, communicate, and translate a Work;
+
+     ii. moral rights retained by the original author(s) and/or performer(s);
+
+     iii. publicity and privacy rights pertaining to a person's image or likeness depicted in a Work;
+
+     iv. rights protecting against unfair competition in regards to a Work, subject to the limitations in paragraph 4(a), below;
+
+     v. rights protecting the extraction, dissemination, use and reuse of data in a Work;
+
+     vi. database rights (such as those arising under Directive 96/9/EC of the European Parliament and of the Council of 11 March 1996 on the legal protection of databases, and under any national implementation thereof, including any amended or successor version of such directive); and
+
+     vii. other similar, equivalent or corresponding rights throughout the world based on applicable law or treaty, and any national implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention of, applicable law, Affirmer hereby overtly, fully, permanently, irrevocably and unconditionally waives, abandons, and surrenders all of Affirmer's Copyright and Related Rights and associated claims and causes of action, whether now known or unknown (including existing as well as future claims and causes of action), in the Work (i) in all territories worldwide, (ii) for the maximum duration provided by applicable law or treaty (including future time extensions), (iii) in any current or future medium and for any number of copies, and (iv) for any purpose whatsoever, including without limitation commercial, advertising or promotional purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each member of the public at large and to the detriment of Affirmer's heirs and successors, fully intending that such Waiver shall not be subject to revocation, rescission, cancellation, termination, or any other legal or equitable action to disrupt the quiet enjoyment of the Work by the public as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason be judged legally invalid or ineffective under applicable law, then the Waiver shall be preserved to the maximum extent permitted taking into account Affirmer's express Statement of Purpose. In addition, to the extent the Waiver is so judged Affirmer hereby grants to each affected person a royalty-free, non transferable, non sublicensable, non exclusive, irrevocable and unconditional license to exercise Affirmer's Copyright and Related Rights in the Work (i) in all territories worldwide, (ii) for the maximum duration provided by applicable law or treaty (including future time extensions), (iii) in any current or future medium and for any number of copies, and (iv) for any purpose whatsoever, including without limitation commercial, advertising or promotional purposes (the "License"). The License shall be deemed effective as of the date CC0 was applied by Affirmer to the Work. Should any part of the License for any reason be judged legally invalid or ineffective under applicable law, such partial invalidity or ineffectiveness shall not invalidate the remainder of the License, and in such case Affirmer hereby affirms that he or she will not (i) exercise any of his or her remaining Copyright and Related Rights in the Work or (ii) assert any associated claims and causes of action with respect to the Work, in either case contrary to Affirmer's express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+     a. No trademark or patent rights held by Affirmer are waived, abandoned, surrendered, licensed or otherwise affected by this document.
+
+     b. Affirmer offers the Work as-is and makes no representations or warranties of any kind concerning the Work, express, implied, statutory or otherwise, including without limitation warranties of title, merchantability, fitness for a particular purpose, non infringement, or the absence of latent or other defects, accuracy, or the present or absence of errors, whether or not discoverable, all to the greatest extent permissible under applicable law.
+
+     c. Affirmer disclaims responsibility for clearing rights of other persons that may apply to the Work or any use thereof, including without limitation any person's Copyright and Related Rights in the Work. Further, Affirmer disclaims responsibility for obtaining any necessary consents, permissions or other rights required for any use of the Work.
+
+     d. Affirmer understands and acknowledges that Creative Commons is not a party to this document and has no duty or obligation with respect to this CC0 or use of the Work.
+
+===== LICENSE TEXT 114 =====
+
 Copyright (c) Jacob Pratt
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -8899,7 +9200,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 112 =====
+===== LICENSE TEXT 115 =====
 
 The MIT License (MIT)
 =====================
@@ -8927,7 +9228,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 113 =====
+===== LICENSE TEXT 116 =====
 
 Mozilla Public License Version 2.0
 ==================================
@@ -9303,7 +9604,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
-===== LICENSE TEXT 114 =====
+===== LICENSE TEXT 117 =====
 
 The MIT License (MIT)
 
@@ -9326,7 +9627,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 115 =====
+===== LICENSE TEXT 118 =====
 
 Copyright (c) 2015 Edward Barnard
 
@@ -9348,7 +9649,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 116 =====
+===== LICENSE TEXT 119 =====
 
 Copyright (c) 2015 nwin
 
@@ -9376,7 +9677,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 117 =====
+===== LICENSE TEXT 120 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -9580,7 +9881,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 118 =====
+===== LICENSE TEXT 121 =====
 
 Copyright (c) 2023 Jacob Pratt et al.
 
@@ -9602,7 +9903,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 119 =====
+===== LICENSE TEXT 122 =====
 
 MIT License
 
@@ -9626,7 +9927,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 120 =====
+===== LICENSE TEXT 123 =====
 
 The MIT License (MIT)
 
@@ -9652,7 +9953,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 121 =====
+===== LICENSE TEXT 124 =====
 
 MIT License
 
@@ -9676,7 +9977,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 122 =====
+===== LICENSE TEXT 125 =====
 
 Copyright (c) 2020 Osspial
 
@@ -9690,7 +9991,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
-===== LICENSE TEXT 123 =====
+===== LICENSE TEXT 126 =====
 
 Apache License
                         Version 2.0, January 2004
@@ -9894,7 +10195,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 124 =====
+===== LICENSE TEXT 127 =====
 
 Copyright (c) 2016-2025 Sean McArthur
 
@@ -9916,7 +10217,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 125 =====
+===== LICENSE TEXT 128 =====
 
 Copyright (c) 2016-2026 Sean McArthur
 
@@ -9938,7 +10239,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 126 =====
+===== LICENSE TEXT 129 =====
 
 *ring* uses an "ISC" license, like BoringSSL used to use, for new code
 files. See LICENSE-other-bits for the text of that license.
@@ -9950,7 +10251,7 @@ license. In each case, the license info is at the top of the file.
 See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 
-===== LICENSE TEXT 127 =====
+===== LICENSE TEXT 130 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -10224,7 +10525,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-===== LICENSE TEXT 128 =====
+===== LICENSE TEXT 131 =====
 
 Copyright 2015-2025 Brian Smith.
 
@@ -10240,7 +10541,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
 OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-===== LICENSE TEXT 129 =====
+===== LICENSE TEXT 132 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -10444,7 +10745,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 130 =====
+===== LICENSE TEXT 133 =====
 
 MIT License
 
@@ -10468,7 +10769,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 131 =====
+===== LICENSE TEXT 134 =====
 
 Rustls is distributed under the following three licenses:
 
@@ -10480,7 +10781,7 @@ These are included as LICENSE-APACHE, LICENSE-MIT and LICENSE-ISC
 respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 
-===== LICENSE TEXT 132 =====
+===== LICENSE TEXT 135 =====
 
 Apache License
                         Version 2.0, January 2004
@@ -10684,7 +10985,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 133 =====
+===== LICENSE TEXT 136 =====
 
 Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl>
 
@@ -10712,7 +11013,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 134 =====
+===== LICENSE TEXT 137 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -10916,7 +11217,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 135 =====
+===== LICENSE TEXT 138 =====
 
 MIT License
 
@@ -10940,7 +11241,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 136 =====
+===== LICENSE TEXT 139 =====
 
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
@@ -10962,7 +11263,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
-===== LICENSE TEXT 137 =====
+===== LICENSE TEXT 140 =====
 
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -10988,7 +11289,7 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 138 =====
+===== LICENSE TEXT 141 =====
 
 The MIT License (MIT)
 
@@ -11012,7 +11313,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 139 =====
+===== LICENSE TEXT 142 =====
 
 Copyright (c) 2015 steffengy
 
@@ -11022,7 +11323,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 140 =====
+===== LICENSE TEXT 143 =====
 
 MIT License
 
@@ -11046,7 +11347,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 141 =====
+===== LICENSE TEXT 144 =====
 
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
@@ -11074,7 +11375,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 142 =====
+===== LICENSE TEXT 145 =====
 
 https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt
 Source: https://github.com/servo/stylo/tree/572ecba2d1600e7c3d490586692a209faf703baa/selectors
@@ -11453,7 +11754,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
-===== LICENSE TEXT 143 =====
+===== LICENSE TEXT 146 =====
 
 Copyright (c) Individual contributors
 
@@ -11475,7 +11776,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 144 =====
+===== LICENSE TEXT 147 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -11679,7 +11980,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 145 =====
+===== LICENSE TEXT 148 =====
 
 Copyright (c) 2016 Anthony Ramine
 
@@ -11707,7 +12008,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 146 =====
+===== LICENSE TEXT 149 =====
 
 Copyright (c) 2015
 
@@ -11735,7 +12036,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 147 =====
+===== LICENSE TEXT 150 =====
 
 MIT License
 
@@ -11760,7 +12061,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 148 =====
+===== LICENSE TEXT 151 =====
 
 MIT License
 
@@ -11784,7 +12085,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 149 =====
+===== LICENSE TEXT 152 =====
 
 Copyright (c) 2006-2009 Graydon Hoare
 Copyright (c) 2009-2013 Mozilla Foundation
@@ -11814,7 +12115,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 150 =====
+===== LICENSE TEXT 153 =====
 
 Copyright 2015 Nicholas Allegra (comex).
 
@@ -11830,7 +12131,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 151 =====
+===== LICENSE TEXT 154 =====
 
 The MIT License (MIT)
 
@@ -11854,7 +12155,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 152 =====
+===== LICENSE TEXT 155 =====
 
 MIT License
 
@@ -11878,7 +12179,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 153 =====
+===== LICENSE TEXT 156 =====
 
 Copyright 2012-2016 The Rust Project Developers.
 Copyright 2016-2026 Frank Denis.
@@ -11888,7 +12189,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 option.
 
-===== LICENSE TEXT 154 =====
+===== LICENSE TEXT 157 =====
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11908,7 +12209,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 155 =====
+===== LICENSE TEXT 158 =====
 
 Copyright (c) 2019 Carl Lerche
 
@@ -11936,7 +12237,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 156 =====
+===== LICENSE TEXT 159 =====
 
 Copyright (c) 2018 The Servo Project Developers
 
@@ -11964,7 +12265,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 157 =====
+===== LICENSE TEXT 160 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -12168,7 +12469,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 158 =====
+===== LICENSE TEXT 161 =====
 
 Copyright 2022 Kirill Chibisov
 
@@ -12190,7 +12491,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 159 =====
+===== LICENSE TEXT 162 =====
 
 Copyright (c) 2017 Robert Grosse
 
@@ -12218,11 +12519,11 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 160 =====
+===== LICENSE TEXT 163 =====
 
 MIT OR Apache-2.0 OR Zlib
 
-===== LICENSE TEXT 161 =====
+===== LICENSE TEXT 164 =====
 
 Apache License
 Version 2.0, January 2004
@@ -12286,7 +12587,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 162 =====
+===== LICENSE TEXT 165 =====
 
 MIT License
 
@@ -12298,7 +12599,7 @@ The above copyright notice and this permission notice (including the next paragr
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 163 =====
+===== LICENSE TEXT 166 =====
 
 Copyright (c) 2021 Chris Denton.
 
@@ -12312,7 +12613,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 3. This notice may not be removed or altered from any source distribution.
 
-===== LICENSE TEXT 164 =====
+===== LICENSE TEXT 167 =====
 
 Copyright (c) 2012-2013 Mozilla Foundation
 
@@ -12340,7 +12641,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 165 =====
+===== LICENSE TEXT 168 =====
 
 The MIT License (MIT)
 
@@ -12366,7 +12667,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 166 =====
+===== LICENSE TEXT 169 =====
 
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
 Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
@@ -12398,7 +12699,7 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-===== LICENSE TEXT 167 =====
+===== LICENSE TEXT 170 =====
 
 Copyright 2016 Nika Layzell
 
@@ -12408,7 +12709,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 168 =====
+===== LICENSE TEXT 171 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -12429,7 +12730,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tao.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 169 =====
+===== LICENSE TEXT 172 =====
 
 MIT License
 
@@ -12453,7 +12754,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 170 =====
+===== LICENSE TEXT 173 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -12476,7 +12777,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 171 =====
+===== LICENSE TEXT 174 =====
 
 MIT License
 
@@ -12500,7 +12801,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 172 =====
+===== LICENSE TEXT 175 =====
 
 https://raw.githubusercontent.com/tauri-apps/tauri/59b63ab500da9859f12d8888c3298bc29bba0b92/LICENSE-APACHE-2.0
 
@@ -12731,7 +13032,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 173 =====
+===== LICENSE TEXT 176 =====
 
 The MIT License (MIT)
 
@@ -12762,7 +13063,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 174 =====
+===== LICENSE TEXT 177 =====
 
 Copyright (c) 2015 Steven Allen
 
@@ -12790,7 +13091,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 175 =====
+===== LICENSE TEXT 178 =====
 
 Copyright (c) 2015 Keegan McAllister
 
@@ -12818,7 +13119,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 176 =====
+===== LICENSE TEXT 179 =====
 
 Copyright (c) Jacob Pratt et al.
 
@@ -12840,7 +13141,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 177 =====
+===== LICENSE TEXT 180 =====
 
 MIT License
 
@@ -12865,7 +13166,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 178 =====
+===== LICENSE TEXT 181 =====
 
 Apache License
                         Version 2.0, January 2004
@@ -13069,7 +13370,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 179 =====
+===== LICENSE TEXT 182 =====
 
 Copyright (c) 2017 quininer kel
 
@@ -13097,7 +13398,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 180 =====
+===== LICENSE TEXT 183 =====
 
 MIT License
 
@@ -13121,7 +13422,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 181 =====
+===== LICENSE TEXT 184 =====
 
 Copyright (c) 2019-2021 Tower Contributors
 
@@ -13149,7 +13450,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 182 =====
+===== LICENSE TEXT 185 =====
 
 Copyright (c) 2019 Tower Contributors
 
@@ -13177,7 +13478,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 183 =====
+===== LICENSE TEXT 186 =====
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -13205,7 +13506,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 184 =====
+===== LICENSE TEXT 187 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -13227,7 +13528,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tray-icon.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 185 =====
+===== LICENSE TEXT 188 =====
 
 Copyright (c) 2018-2023 Sean McArthur
 Copyright (c) 2016 Alex Crichton
@@ -13250,11 +13551,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 186 =====
+===== LICENSE TEXT 189 =====
 
 MIT OR Apache-2.0
 
-===== LICENSE TEXT 187 =====
+===== LICENSE TEXT 190 =====
 
 Apache License
                         Version 2.0, January 2004
@@ -13458,7 +13759,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-===== LICENSE TEXT 188 =====
+===== LICENSE TEXT 191 =====
 
 The MIT License (MIT)
 
@@ -13482,7 +13783,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 189 =====
+===== LICENSE TEXT 192 =====
 
 UNICODE LICENSE V3
 
@@ -13524,7 +13825,7 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-===== LICENSE TEXT 190 =====
+===== LICENSE TEXT 193 =====
 
 Licensed under the Apache License, Version 2.0
 <LICENSE-APACHE or
@@ -13534,7 +13835,7 @@ at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
 
-===== LICENSE TEXT 191 =====
+===== LICENSE TEXT 194 =====
 
 // Copyright 2015-2016 Brian Smith.
 //
@@ -13550,7 +13851,7 @@ according to those terms.
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-===== LICENSE TEXT 192 =====
+===== LICENSE TEXT 195 =====
 
 MIT License
 
@@ -13574,7 +13875,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 193 =====
+===== LICENSE TEXT 196 =====
 
 Copyright Mozilla Foundation
 
@@ -13619,7 +13920,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
-===== LICENSE TEXT 194 =====
+===== LICENSE TEXT 197 =====
 
 Copyright Mozilla Foundation
 
@@ -13647,7 +13948,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 195 =====
+===== LICENSE TEXT 198 =====
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -13676,7 +13977,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 196 =====
+===== LICENSE TEXT 199 =====
 
 Copyright (c) 2017 Jim McGrath
 
@@ -13704,7 +14005,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 197 =====
+===== LICENSE TEXT 200 =====
 
 The MIT License (MIT)
 Copyright (c) 2017-2018 Sergio Benitez
@@ -13726,7 +14027,7 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 198 =====
+===== LICENSE TEXT 201 =====
 
 The MIT License (MIT)
 
@@ -13750,7 +14051,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 199 =====
+===== LICENSE TEXT 202 =====
 
 Copyright (c) 2018-2019 Sean McArthur
 
@@ -13772,7 +14073,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 200 =====
+===== LICENSE TEXT 203 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -13976,7 +14277,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 201 =====
+===== LICENSE TEXT 204 =====
 
 MIT License
 
@@ -14000,7 +14301,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 202 =====
+===== LICENSE TEXT 205 =====
 
 https://raw.githubusercontent.com/wravery/webview2-rs/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE
 
@@ -14026,7 +14327,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 203 =====
+===== LICENSE TEXT 206 =====
 
 https://raw.githubusercontent.com/wravery/webview2-rs/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE
 
@@ -14052,7 +14353,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 204 =====
+===== LICENSE TEXT 207 =====
 
 Copyright (c) 2015-2018 The winapi-rs Developers
 
@@ -14074,7 +14375,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 205 =====
+===== LICENSE TEXT 208 =====
 
 MIT License
 
@@ -14098,7 +14399,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 206 =====
+===== LICENSE TEXT 209 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -14120,7 +14421,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/window-vibrancy.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 207 =====
+===== LICENSE TEXT 210 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -14324,7 +14625,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 208 =====
+===== LICENSE TEXT 211 =====
 
 MIT License
 
@@ -14348,7 +14649,7 @@ MIT License
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
-===== LICENSE TEXT 209 =====
+===== LICENSE TEXT 212 =====
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -14369,7 +14670,7 @@ LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 210 =====
+===== LICENSE TEXT 213 =====
 
 Copyright (c) 2015 Igor Shaula
 
@@ -14391,7 +14692,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== LICENSE TEXT 211 =====
+===== LICENSE TEXT 214 =====
 
 MIT License
 
@@ -14415,7 +14716,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 212 =====
+===== LICENSE TEXT 215 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -14438,7 +14739,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 213 =====
+===== LICENSE TEXT 216 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -14642,7 +14943,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 214 =====
+===== LICENSE TEXT 217 =====
 
 Copyright 2019 The Fuchsia Authors.
 
@@ -14669,7 +14970,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-===== LICENSE TEXT 215 =====
+===== LICENSE TEXT 218 =====
 
 Copyright 2023 The Fuchsia Authors
 
@@ -14697,7 +14998,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 216 =====
+===== LICENSE TEXT 219 =====
 
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 
@@ -14725,7 +15026,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 217 =====
+===== LICENSE TEXT 220 =====
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -14753,7 +15054,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===== LICENSE TEXT 218 =====
+===== LICENSE TEXT 221 =====
 
 The MIT License (MIT)
 
@@ -14777,7 +15078,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 219 =====
+===== LICENSE TEXT 222 =====
 
 (C) 2024 Trifecta Tech Foundation
 
@@ -14799,7 +15100,7 @@ freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-===== LICENSE TEXT 220 =====
+===== LICENSE TEXT 223 =====
 
 Apache License
                            Version 2.0, January 2004
@@ -15003,7 +15304,7 @@ Apache License
    See the License for the specific language governing permissions and
    limitations under the License.
 
-===== LICENSE TEXT 221 =====
+===== LICENSE TEXT 224 =====
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -15026,7 +15327,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 222 =====
+===== LICENSE TEXT 225 =====
 
 MIT License
 
@@ -15050,7 +15351,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-===== LICENSE TEXT 223 =====
+===== LICENSE TEXT 226 =====
 
 https://raw.githubusercontent.com/tauri-apps/tauri/993038c49185307dfc895ab7657d77ca0d5ed7c7/LICENSE-APACHE-2.0
 
@@ -15281,7 +15582,7 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-===== LICENSE TEXT 224 =====
+===== LICENSE TEXT 227 =====
 
 Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
@@ -15376,7 +15677,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-===== LICENSE TEXT 225 =====
+===== LICENSE TEXT 228 =====
 
 Copyright 2014-2025 Adobe (http://www.adobe.com/), with Reserved Font
 Name 'Source'. Source is a trademark of Adobe in the United States
@@ -15475,7 +15776,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-===== LICENSE TEXT 226 =====
+===== LICENSE TEXT 229 =====
 
 Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins)
 
@@ -15571,7 +15872,7 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
-===== LICENSE TEXT 227 =====
+===== LICENSE TEXT 230 =====
 
 GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007

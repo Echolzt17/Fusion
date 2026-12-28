@@ -284,6 +284,8 @@ pub struct Catalog {
     pub exports: Vec<Export>,
     pub checkpoint: Option<Checkpoint>,
     pub last_scan: Option<i64>,
+    #[serde(default)]
+    pub review: super::review::Book,
     pub category_rules: BTreeMap<String, String>,
 }
 
@@ -303,6 +305,7 @@ impl Default for Catalog {
             exports: Vec::new(),
             checkpoint: None,
             last_scan: None,
+            review: Default::default(),
             category_rules: BTreeMap::new(),
         }
     }

@@ -116,6 +116,10 @@ pub fn video_metadata(video: &Video) -> Result<Metadata> {
 }
 
 pub fn read_video(path: PathBuf) -> Result<Video> {
+    read_video_while(path, || true)
+}
+
+pub(super) fn read_video_while(path: PathBuf, active: impl Fn() -> bool) -> Result<Video> {
     if !is_video(&path) {
         return Err("请选择支持的视频文件".into());
     }
@@ -130,6 +134,9 @@ pub fn read_video(path: PathBuf) -> Result<Video> {
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut total = 0;
     loop {
+        if !active() {
+            return Err("检查已暂停".into());
+        }
         let count = file
             .read(&mut buffer)
             .map_err(|_| format!("读取样片「{name}」时失败"))?;
@@ -244,12 +251,23 @@ mod windows_support {
                     return None;
                 }
                 let root = PathBuf::from(format!("{}:\\", char::from(b'A' + index)));
-                let wide = wide(root.as_os_str());
-                let drive = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
-                // DRIVE_REMOVABLE and DRIVE_FIXED.
-                matches!(drive, 2 | 3).then_some(root)
+                is_local_volume(&root).then_some(root)
             })
             .collect()
+    }
+
+    pub fn is_local_volume(path: &Path) -> bool {
+        use std::path::{Component, Prefix};
+        let letter = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+        // DRIVE_REMOVABLE and DRIVE_FIXED. A mapped drive also has a letter.
+        matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 2 | 3)
     }
 
     pub fn identity(path: &Path) -> Option<String> {
@@ -293,6 +311,7 @@ mod windows_support {
                 dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
             let label = match kind {
                 "scan" => w!("选择项目扫描范围"),
+                "outputs" => w!("选择剪辑软件的公共导出目录"),
                 "destination" => w!("选择月报与样片保存位置"),
                 "project" => w!("选择项目文件夹"),
                 _ => w!("选择样片"),
@@ -313,7 +332,7 @@ mod windows_support {
                     pszSpec: PCWSTR(spec.as_ptr()),
                 }])?;
             }
-            if matches!(kind, "scan" | "video") {
+            if matches!(kind, "scan" | "outputs" | "video") {
                 options |= FOS_ALLOWMULTISELECT;
             }
             dialog.SetOptions(options)?;
@@ -433,7 +452,7 @@ mod windows_support {
 }
 
 #[cfg(windows)]
-pub use windows_support::{identity, media, roots, thumbnail, LowPriority};
+pub use windows_support::{identity, is_local_volume, media, roots, thumbnail, LowPriority};
 
 #[cfg(windows)]
 pub fn pick(kind: &str, owner: isize) -> Result<Vec<PathBuf>> {
@@ -454,6 +473,10 @@ pub fn pick(_: &str, _: isize) -> Result<Vec<PathBuf>> {
 #[cfg(not(windows))]
 pub fn roots() -> Vec<PathBuf> {
     Vec::new()
+}
+#[cfg(not(windows))]
+pub fn is_local_volume(_: &Path) -> bool {
+    true
 }
 #[cfg(not(windows))]
 pub fn identity(_: &Path) -> Option<String> {

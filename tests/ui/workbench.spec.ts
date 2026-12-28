@@ -16,8 +16,13 @@ async function setup(page: Page, withProject = false, open = true) {
     const categories = [{ id: 'client', name: '客户项目', color: '#2f8fac' },
       { id: 'trial', name: '试片', color: '#a14fb6' }, { id: 'other', name: '其他', color: '#72738b' }];
     const state = {
-      revision: 0, roots: [] as string[], destination: null as string | null,
+      revision: 0, removeError: '', roots: [] as string[], destination: null as string | null,
       projects: withProject ? [project] : [],
+      review: { rows: [] as any[], targets: [] as any[], roots: [] as string[], automatic: false, serial: 1 },
+      localFiles: {
+        available: false, roots: [] as string[], automatic: false, watching: false, revision: 0, interrupted: false,
+        items: [] as { path: string; name: string; extension: string; size: number; modified: number }[],
+      },
       candidates: [] as any[],
       calls: [] as { command: string; args: Record<string, any> }[],
       listeners: {} as Record<string, number>, callbacks: {} as Record<number, (event: unknown) => void>,
@@ -57,6 +62,47 @@ async function setup(page: Page, withProject = false, open = true) {
             case 'connection_status': return { mode: 'off', configured: false, operation: null };
             case 'service_status': return { running: false, draining: false, activeRequests: 0, requests: [] };
             case 'workbench_status': return { revision: state.revision, scan: state.scan, export: state.job };
+            case 'workbench_review': {
+              const action = args.action;
+              if (action.type === 'configure') Object.assign(state.review, { roots: action.roots, automatic: action.automatic });
+              if (action.type === 'confirm') state.review.rows = state.review.rows.filter(r => !action.items.some((i: any) => i.id === r.video.id));
+              return { ...state.review, issues: [], running: false, results: (action.items || []).map((item: any) => ({ id: item.id })) };
+            }
+            case 'workbench_files_status': return {
+              roots: state.localFiles.roots, phase: state.localFiles.interrupted ? 'paused' : state.localFiles.available ? 'ready' : 'idle',
+              resumeOnOpen: state.localFiles.interrupted && state.localFiles.automatic,
+              generation: state.localFiles.available ? 1 : null, count: state.localFiles.items.length,
+              staged: 0, checked: 0, errors: 0, skipped: 0, unavailable: 0,
+              currentRoot: '', lastScan: state.localFiles.available ? at : null, error: null,
+              automatic: state.localFiles.automatic, watching: state.localFiles.watching, revision: state.localFiles.revision,
+              lastChange: null, warning: null,
+            };
+            case 'workbench_files_action':
+              if (args.action.type === 'setRoots') state.localFiles.roots = args.action.roots;
+              if (args.action.type === 'start') {
+                state.localFiles.available = true;
+                if (args.action.roots) state.localFiles.roots = args.action.roots;
+                state.localFiles.automatic = state.localFiles.watching = args.action.automatic;
+              }
+              if (args.action.type === 'activate') {
+                state.localFiles.available = state.localFiles.watching = true;
+                state.localFiles.interrupted = false;
+              }
+              if (args.action.type === 'clear' || args.action.type === 'disableAuto') {
+                state.localFiles.automatic = state.localFiles.watching = false;
+                if (args.action.type === 'clear') state.localFiles.available = false;
+              }
+              return;
+            case 'workbench_files_search': {
+              const query = args.query;
+              if (query.text === '较慢') await new Promise(resolve => setTimeout(resolve, 350));
+              const matches = state.localFiles.items.filter(item =>
+                (!query.extension || item.extension === query.extension) &&
+                (query.matchPath ? item.path : item.name).includes(query.text));
+              return { generation: 1, total: matches.length, page: query.page, pageSize: 100,
+                items: matches.slice(query.page * 100, (query.page + 1) * 100) };
+            }
+            case 'workbench_files_reveal': return;
             case 'workbench_snapshot': {
               const projects = state.projects.filter(item => item.month === args.month);
               const sum = totals(projects);
@@ -65,7 +111,7 @@ async function setup(page: Page, withProject = false, open = true) {
                 return { month, totals: totals(state.projects.filter(p => p.month === month)) };
               });
               return { revision: state.revision, month: args.month, roots: state.roots, destination: state.destination, categories,
-                projects, projectIndex: state.projects.map(({ id, name, month }) => ({ id, name, month })),
+                projects, projectIndex: state.projects.map(({ id, name, month, origins }) => ({ id, name, month, paths: origins.map(o => o.path) })),
                 candidates: args.month === '2026-12' ? state.candidates : [], changes: [], reworks: [],
                 exports: state.job.result?.month === args.month ? [state.job.result] : [], contacts: { publications: [], people: [] },
                 lastScan: null, totals: sum, byType: categories.map(c => ({ id: c.id, totals: totals(projects.filter(p => p.categoryId === c.id)) })),
@@ -80,9 +126,17 @@ async function setup(page: Page, withProject = false, open = true) {
             }
             case 'workbench_edit': {
               const edit = args.edit;
+              if (edit.type === 'removeProject') {
+                if (state.removeError) throw new Error(state.removeError);
+                state.projects = state.projects.filter(item => item.id !== edit.id);
+              }
               state.revision++;
               if (edit.type === 'setRoots') state.roots = edit.paths;
               if (edit.type === 'setDestination') state.destination = edit.path;
+              if (edit.type === 'saveProject' && !edit.id) {
+                state.projects.push({ ...project, ...edit, id: 'new-project' });
+                return 'new-project';
+              }
               if (edit.type === 'resolveCandidate') {
                 const candidate = state.candidates.find(c => c.id === edit.id);
                 state.candidates = state.candidates.filter(c => c.id !== edit.id);
@@ -135,7 +189,7 @@ async function setup(page: Page, withProject = false, open = true) {
   if (open) {
     await workbenchToggle(page).click();
     await expect(page.getByRole('heading', { name: '个人工作台', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '开始扫描', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '识别制作项目', exact: true })).toBeVisible();
   }
   return root;
 }
@@ -172,7 +226,7 @@ test('workbench toolbar toggle restores the previous page and hides the sidebar 
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(navigation).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '个人工作台', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '开始扫描', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '识别制作项目', exact: true })).toBeVisible();
   const active = (await toggle.boundingBox())!;
   expect(Math.abs(active.x - initial.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(active.y - initial.y)).toBeLessThanOrEqual(1);
@@ -215,7 +269,7 @@ test('workbench navigation and scope changes never start a scan', async ({ page 
   for (let i = 0; i < 10; i++) {
     await toggle.click();
     await toggle.click();
-    await expect(page.getByRole('button', { name: '开始扫描', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '识别制作项目', exact: true })).toBeVisible();
   }
   await page.getByRole('button', { name: '上个月', exact: true }).click();
   await page.getByRole('button', { name: '回到本月', exact: true }).click();
@@ -226,7 +280,7 @@ test('workbench navigation and scope changes never start a scan', async ({ page 
   await page.getByRole('button', { name: '保存范围' }).click();
   await expect(page.getByText('指定范围 · 1 个位置')).toBeVisible();
   expect(await calls(page, 'workbench_scan')).toEqual([]);
-  await page.getByRole('button', { name: '开始扫描', exact: true }).click();
+  await page.getByRole('button', { name: '识别制作项目', exact: true }).click();
   await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeVisible();
   await toggle.click();
   await toggle.click();
@@ -348,6 +402,127 @@ test('workbench centers the month and uses Fusion dropdowns for dates and filter
   await expect(category).toHaveText('客户项目');
 });
 
+test('local files search stays separate from the monthly report and uses the latest query', async ({ page }) => {
+  const root = await setup(page, true);
+  await page.evaluate(root => {
+    const state = (window as any).wbFixture;
+    state.localFiles.items = [
+      ...Array.from({ length: 101 }, (_, index) => {
+        const name = '合同 ' + String(index).padStart(3, '0') + '.pdf';
+        return { path: root + '/素材/中文/' + name, name, extension: 'pdf', size: 2048, modified: 1760000000 };
+      }),
+      { path: root + '/较慢旧片.mp4', name: '较慢旧片.mp4', extension: 'mp4', size: 0, modified: null },
+    ];
+  }, root);
+  await page.getByRole('button', { name: '本地文件', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '尚无可搜索的索引' })).toBeVisible();
+  expect(await calls(page, 'workbench_files_action')).toEqual([]);
+  await page.getByRole('button', { name: '调整索引范围' }).click();
+  await setPicker(page, [root]);
+  await page.getByRole('button', { name: '添加文件夹', exact: true }).click();
+  await page.getByRole('button', { name: '保存并建立索引', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '自动更新' })).toBeChecked();
+  await expect(page.getByText('正在监听文件变化')).toBeVisible();
+  const field = page.getByRole('searchbox', { name: '搜索本地文件' });
+  await field.fill('较慢');
+  await expect.poll(async () => (await calls(page, 'workbench_files_search')).some(call => call.args.query.text === '较慢')).toBeTruthy();
+  await field.fill('合同');
+  await expect(page.getByText('找到 101 项')).toBeVisible();
+  await expect(page.getByText('较慢旧片.mp4', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect(page.getByText('第 2 / 2 页')).toBeVisible();
+  await page.getByRole('button', { name: '定位 合同 100.pdf', exact: true }).click();
+  expect(await calls(page, 'workbench_files_reveal')).toEqual([
+    { command: 'workbench_files_reveal', args: { generation: 1, path: root + '/素材/中文/合同 100.pdf' } },
+  ]);
+  await field.fill('素材/中文');
+  await expect(page.getByRole('checkbox', { name: '匹配完整路径' })).toBeChecked();
+  await page.getByRole('searchbox', { name: '按扩展名筛选' }).fill('pdf');
+  await expect(page.getByText('找到 101 项')).toBeVisible();
+  await page.getByRole('checkbox', { name: '自动更新' }).click();
+  await expect(page.getByRole('checkbox', { name: '自动更新' })).not.toBeChecked();
+  await expect(page.getByText('正在监听文件变化')).toHaveCount(0);
+  await page.getByRole('button', { name: '项目月报', exact: true }).click();
+  await expect(page.getByRole('button', { name: '试片（共三条）', exact: true })).toBeVisible();
+  expect(await calls(page, 'workbench_scan')).toEqual([]);
+});
+
+test('one folder pick starts live search and batch assignment respects closest and shared origins', async ({ page }) => {
+  const root = await setup(page, true);
+  await page.evaluate(root => {
+    const state = (window as any).wbFixture;
+    const project = state.projects[0];
+    project.origins = [{ path: root + '/客户' }, { path: root + '/共享' }];
+    state.projects.push({ ...project, id: 'nested', name: '子项目', month: '2026-11',
+      origins: [{ path: root + '/客户/夏季' }, { path: root + '/共享' }] });
+    state.revision++;
+    state.localFiles.items = ['客户/夏季/成片.mov', '共享/子项目.mp4', '客户2/无关.mp4', '客户/脚本.ts'].map(relative => ({
+      path: root + '/' + relative, name: relative.split('/').pop(), extension: relative.split('.').pop(), size: 12, modified: null,
+    }));
+  }, root);
+  await workbenchToggle(page).click();
+  await workbenchToggle(page).click();
+  await page.getByRole('button', { name: '本地文件', exact: true }).click();
+  await setPicker(page, [root]);
+  await page.getByRole('button', { name: '选择文件夹并建立索引' }).click();
+  await page.getByRole('button', { name: '批量分配本页视频（3）' }).click();
+  expect(await calls(page, 'workbench_files_action')).toEqual([
+    { command: 'workbench_files_action', args: { action: { type: 'start', roots: [root], automatic: true } } },
+  ]);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('已选 1 / 3 条')).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: '成片.mov' })).toHaveText('子项目 · 2026-11');
+  await expect(dialog.getByText(/多个项目共用此目录/)).toBeVisible();
+  await dialog.getByRole('combobox', { name: '将剩余样片统一分配到' }).click();
+  await dialog.getByRole('option', { name: /试片/ }).click();
+  await expect(dialog.getByText('已选 3 / 3 条')).toBeVisible();
+  await dialog.getByRole('button', { name: '恢复匹配' }).click();
+  expect(await calls(page, 'workbench_add_videos')).toEqual([]);
+  await dialog.getByRole('button', { name: '保存样片归属' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await calls(page, 'workbench_add_videos'))[0].args.attachments).toEqual([
+    { projectId: 'nested', paths: [root + '/客户/夏季/成片.mov'], workId: null },
+  ]);
+});
+
+test('whole disk monitoring requires a separate opt-in and an interrupted automatic build can resume', async ({ page }) => {
+  const root = await setup(page);
+  const files = page.getByRole('button', { name: '本地文件', exact: true });
+  await files.click();
+  await page.getByRole('button', { name: '索引全部本地磁盘', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '自动更新' })).not.toBeChecked();
+  expect((await calls(page, 'workbench_files_action'))[0].args.action).toEqual({ type: 'start', roots: [], automatic: false });
+  await page.getByRole('button', { name: '项目月报', exact: true }).click();
+  await page.evaluate(root => {
+    Object.assign((window as any).wbFixture.localFiles, { available: false, roots: [root], automatic: true, interrupted: true });
+  }, root);
+  await files.click();
+  await expect(page.getByText('正在监听文件变化')).toBeVisible();
+  expect((await calls(page, 'workbench_files_action')).map(call => call.args.action.type)).toEqual(['start', 'activate']);
+});
+
+test('returning to local files rechecks an opted-in folder and first video can create its project', async ({ page }) => {
+  const root = await setup(page);
+  await page.evaluate(root => {
+    Object.assign((window as any).wbFixture.localFiles, {
+      available: true, roots: [root], automatic: true, items: [
+        { path: root + '/春季发布会.mov', name: '春季发布会.mov', extension: 'mov', size: 12, modified: null },
+      ],
+    });
+  }, root);
+  await page.getByRole('button', { name: '本地文件', exact: true }).click();
+  await expect(page.getByText('正在监听文件变化')).toBeVisible();
+  expect((await calls(page, 'workbench_files_action')).map(c => c.args.action.type)).toEqual(['activate']);
+  await page.getByRole('button', { name: '添加为样片' }).click();
+  await expect(page.getByLabel('项目名称')).toHaveValue('春季发布会');
+  await page.getByRole('button', { name: '保存项目' }).click();
+  await expect(page.getByRole('combobox', { name: '春季发布会.mov' })).toHaveText('春季发布会 · 2026-12');
+  expect(await calls(page, 'workbench_add_videos')).toEqual([]);
+  await page.getByRole('button', { name: '保存样片归属' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect((await calls(page, 'workbench_add_videos'))[0].args.attachments[0].projectId).toBe('new-project');
+});
+
 test('a scan candidate enters the month only after choosing its category', async ({ page }) => {
   const root = await setup(page);
   await page.evaluate(path => {
@@ -360,7 +535,7 @@ test('a scan candidate enters the month only after choosing its category', async
   await workbenchToggle(page).click();
   await expect(page.locator('.wb-project')).toHaveCount(0);
   await page.getByRole('button', { name: '查看发现' }).click();
-  await page.getByRole('button', { name: '核对' }).click();
+  await page.getByRole('button', { name: '核对', exact: true }).click();
   const category = page.getByRole('dialog').getByRole('combobox', { name: '工作类型', exact: true });
   await category.click();
   await category.press('Escape');
@@ -374,4 +549,108 @@ test('a scan candidate enters the month only after choosing its category', async
   const group = page.locator('.wb-group', { has: page.locator('summary strong', { hasText: /^试片$/ }) });
   await expect(group.locator('.wb-project')).toHaveCount(1);
   await expect(group.getByRole('button', { name: '客户试片', exact: true })).toBeVisible();
+});
+
+test('video inbox preselects deliveries across months and excludes disputes, drafts and copies', async ({page})=>{
+  const root=await setup(page,true,false);
+  await page.evaluate(root=>{
+    const s=(window as any).wbFixture;
+    s.review.rows=['横版02','竖版','短剪','横版01','送审','争议'].map((label,i)=>({
+      video:{id:String(i),name:label+'.mp4',path:root+'/'+label+'.mp4',size:10000,durationSeconds:i===2?15:60,width:1920,height:1080},
+      group:i===3?'0':String(i),project:i===5?'':'trial',role:['new','new','new','history','draft','review'][i],
+      date:'2026-11-23',modifiedText:'2026-11-23 11:11',reason:'测试原因',copies:i===0?['copy.mp4']:[],
+      recommended:i<3,work:null,candidate:null,offline:false,
+    }));
+  },root);
+  await workbenchToggle(page).click();
+  const review=page.getByRole('region',{name:'样片与成片核对'});
+  await expect(review.getByText(/新增 3 条 · 135 秒/)).toBeVisible();
+  await expect(page.getByText('待定稿 · 样片 1 版')).toBeVisible();
+  await review.getByRole('button',{name:'核对视频'}).click();
+  await expect(review.getByText(/已折叠 1 份副本/)).toBeVisible();
+  await review.getByText(/查看历史版本/).click();
+  await review.getByRole('button',{name:'改选此版'}).click();
+  await expect(review.getByLabel('选择 横版01.mp4')).toBeChecked();
+  await expect(review.getByLabel('选择 横版02.mp4')).not.toBeChecked();
+  await review.getByRole('button',{name:'恢复推荐'}).click();
+  await review.getByLabel('批量修改成片月份').fill('2026-12');
+  await expect(review.getByText('2026-12',{exact:true})).toBeVisible();
+  await page.setViewportSize({width:360,height:760});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await review.getByRole('button',{name:'确认全部勾选 (3)'}).click();
+  const submits=(await calls(page,'workbench_review')).filter(c=>c.args.action.type==='confirm');
+  expect(submits).toHaveLength(1);
+  expect(submits[0].args.action.items.map((i:any)=>[i.id,i.date])).toEqual([['0','2026-12-01'],['1','2026-12-01'],['2','2026-12-01']]);
+  await expect(review.getByText('已保存 3 项')).toBeVisible();
+  await expect(review.getByText('争议.mp4', {exact:true})).toBeVisible();
+});
+
+
+for (const view of ['卡片', '列表']) {
+  test('delete a single project from ' + view + ' only after explicit confirmation', async ({ page }) => {
+    const root = await setup(page, true);
+    await page.evaluate(root => {
+      const state = (window as any).wbFixture;
+      state.projects[0].origins = [{ path: root }];
+      state.projects.push({ ...state.projects[0], origins: [], works: [], name: '保留项目', id: 'keep' });
+    }, root);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await setPicker(page, [join(root, '成片.mp4')]);
+    await button('为 试片（共三条） 添加样片').click();
+    await expect(page.locator('.wb-project')).toHaveCount(2);
+    if (view === '列表') {
+      const dark = page.getByRole('switch', { name: '黑夜模式' });
+      if (!await dark.isChecked()) await dark.press('Space');
+      await page.setViewportSize({ width: 580, height: 760 });
+    }
+    await button(view).click();
+    const remove = button('删除项目「试片（共三条）」');
+    await expect(remove).toHaveText('删除');
+    await remove.scrollIntoViewIfNeeded();
+    await expect(remove).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: join(root, 'delete-entry.png'), animations: 'disabled' });
+    await remove.click();
+    const dialog = page.getByRole('dialog', { name: '删除项目', exact: true });
+    await expect(dialog).toContainText('试片（共三条）');
+    await expect(dialog).toContainText(root);
+    await expect(dialog).toContainText('所有月份的记录，包括 1 条作品');
+    await expect(dialog).toContainText('视频原件和已导出的归档都会保留');
+    await page.screenshot({ path: join(root, 'delete-confirm.png'), animations: 'disabled' });
+    await button('取消').click();
+    await expect(dialog).toHaveCount(0);
+    await remove.click();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(await calls(page, 'workbench_edit')).toHaveLength(0);
+    await button('批量归类').click();
+    await button('选中筛选结果').click();
+    await expect(page.locator('.wb-batch')).toContainText('已选 2 项');
+    await remove.click();
+    await button('确认删除').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.wb-project')).toHaveCount(1);
+    await expect(button('保留项目')).toBeVisible();
+    await expect(page.locator('.wb-batch')).toContainText('已选 1 项');
+    await expect(page.locator('.wb-metric strong').first()).toHaveText('1');
+    expect((await calls(page, 'workbench_edit')).map((call: any) => call.args.edit)).toEqual([{ type: 'removeProject', id: 'trial' }]);
+  });
+}
+
+test('project details allow cancellation and preserve the delete dialog on a failed write', async ({ page }) => {
+  await setup(page, true);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('试片（共三条）').click();
+  await button('删除项目').click();
+  await button('取消').click();
+  await expect(page.getByRole('dialog', { name: '试片（共三条）' })).toBeVisible();
+  await button('删除项目').click();
+  await page.evaluate(() => { (window as any).wbFixture.removeError = '保存失败，请重试'; });
+  await button('确认删除').click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('保存失败，请重试');
+  await expect(page.locator('.wb-project')).toHaveCount(1);
+  await page.evaluate(() => { (window as any).wbFixture.removeError = ''; });
+  await button('确认删除').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.wb-project')).toHaveCount(0);
+  await expect(page.locator('.wb-metric strong').first()).toHaveText('0');
 });

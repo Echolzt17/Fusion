@@ -470,7 +470,7 @@ fn workbench_native_windows_reads_real_media_fixture() {
 }
 
 #[cfg(windows)]
-fn make_fixture_junction(sandbox: &Path) {
+pub(super) fn make_fixture_junction(sandbox: &Path) {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         core::{PCWSTR, PWSTR},

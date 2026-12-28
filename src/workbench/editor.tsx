@@ -11,13 +11,14 @@ import {
 export type Panel =
   | { kind: 'scope' | 'findings' | 'categories' | 'destination' }
   | { kind: 'project'; id: string }
+  | { kind: 'deleteProject'; project: Project; fromDetail?: boolean }
   | { kind: 'projectEdit'; project?: Project }
   | { kind: 'work'; project: Project; work?: Work }
   | { kind: 'combineWorks'; project: Project; work: Work }
   | { kind: 'rework'; project: Project; change?: Change; record?: Rework }
   | { kind: 'category'; category?: Category }
   | { kind: 'candidate'; candidate: Candidate }
-  | { kind: 'assign'; paths: string[] }
+  | { kind: 'assign'; paths: string[]; initialProjectId?: string }
   | { kind: 'merge' | 'split'; project: Project }
   | { kind: 'confirm'; label: string; body: string; run: () => Promise<void> };
 
@@ -32,7 +33,11 @@ export function Editor({
   pickSamples: (projectId: string, workId?: string) => Promise<void>; open: (kind: 'project' | 'video', id: string) => void;
   openRework: (projectId: string, change?: Change) => Promise<void>; assign: (groups: Map<string, string[]>) => Promise<void>;
 }) {
-  const close = () => { if (!busy) changePanel(); };
+  const close = () => {
+    if (busy) return;
+    if (panel.kind === 'deleteProject' && panel.fromDetail) changePanel({ kind: 'project', id: panel.project.id });
+    else changePanel();
+  };
   const updateProject = (id: string) => changePanel({ kind: 'project', id });
   let title = '个人工作台';
   let content;
@@ -93,6 +98,23 @@ export function Editor({
         }}>选择并设为默认</button>
       </div>;
       break;
+    case 'deleteProject': {
+      const { project } = panel;
+      title = '删除项目';
+      content = <div className="wb-fields wb-delete-confirm">
+        <strong>确定从工作台删除「{project.name}」吗？</strong>
+        {project.origins.length > 0 && <small>{project.origins.map(o => o.path).join(' · ')}</small>}
+        <p>将删除该项目在所有月份的记录，包括 {project.works.length} 条作品和关联的返工记录。月报会同步更新，删除后无法撤销。</p>
+        <p>本地项目文件夹、视频原件和已导出的归档都会保留。{project.origins.length > 0 && '重新扫描会忽略已删除的项目位置。'}</p>
+        <div className="wb-form-actions">
+          <button type="button" onClick={close}>取消</button>
+          <button type="button" className="wb-confirm-delete" onClick={async () => {
+            if (await save({ type: 'removeProject', id: project.id }) !== undefined) changePanel();
+          }}>确认删除</button>
+        </div>
+      </div>;
+      break;
+    }
     case 'projectEdit':
       title = panel.project ? '编辑项目' : '添加项目';
       content = <ProjectForm project={panel.project} month={month} categories={data.categories} contacts={data.contacts} choose={choose} save={save}
@@ -129,8 +151,18 @@ export function Editor({
       content = <ProjectMoveForm kind={panel.kind} project={panel.project} all={data.projectIndex} save={save} done={updateProject} />;
       break;
     case 'assign':
-      title = '分配样片';
-      content = <AssignForm paths={panel.paths} data={data} assign={assign} />;
+      if (!data.projectIndex.length) {
+        title = '新建项目并继续分配';
+        subtitle = '保存项目后可核对样片归属，原文件不会移动。';
+        const parents = new Set(panel.paths.map(path => path.replace(/[\\/][^\\/]+$/, '')));
+        const suggested = panel.paths.length === 1 ? fileName(panel.paths[0]).replace(/\.[^.]+$/, '')
+          : parents.size === 1 ? fileName([...parents][0]) : '';
+        content = <ProjectForm suggestedName={suggested.slice(0, 160)} month={month} categories={data.categories} contacts={data.contacts}
+          choose={choose} save={save} saved={id => changePanel({ ...panel, initialProjectId: id })} />;
+      } else {
+        title = '分配样片';
+        content = <AssignForm paths={panel.paths} data={data} assign={assign} initialProjectId={panel.initialProjectId} />;
+      }
       break;
     case 'confirm':
       title = panel.label;
@@ -203,6 +235,7 @@ function ProjectDetail({ project, busy, add, open, changePanel, confirm, update 
     <div className="wb-row wb-actions">
       <button onClick={() => changePanel({ kind: 'projectEdit', project })}>编辑项目</button>
       <button onClick={() => changePanel({ kind: 'rework', project })}>记录返工</button>
+      <button className="wb-delete-project" onClick={() => changePanel({ kind: 'deleteProject', project, fromDetail: true })}>删除项目</button>
     </div>
     <div className="wb-project-facts">
       {project.created && <span>创建于 {project.created}</span>}
@@ -241,8 +274,6 @@ function ProjectDetail({ project, busy, add, open, changePanel, confirm, update 
       <div className="wb-row wb-actions">
         <button onClick={() => changePanel({ kind: 'merge', project })}>合并项目</button>
         {!!project.works.length && <button onClick={() => changePanel({ kind: 'split', project })}>拆分项目</button>}
-        <button onClick={() => confirm('移出工作台', `「${project.name}」的工作台记录会移除，原项目和样片保留在磁盘上。`,
-          { type: 'removeProject', id: project.id }, () => changePanel())}>移出工作台</button>
       </div>
     </details>
   </div>;
@@ -271,25 +302,61 @@ function ProjectMoveForm({ kind, project, all, save, done }: {
   </form>;
 }
 
-function AssignForm({ paths, data, assign }: { paths: string[]; data: Snapshot; assign: (groups: Map<string, string[]>) => Promise<void> }) {
+function suggestProjects(paths: string[], projects: Snapshot['projectIndex']) {
   const normalize = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const [targets, setTargets] = useState(() => paths.map(path => {
+  const pathKey = (path: string) => path.replace(/\\/g, '/').replace(/^\/\/\?\//, '').replace(/\/+$/, '').toLowerCase();
+  // A shared origin is ambiguous even if only one project happens to match the name.
+  const origins = new Map<string, string>();
+  const names = projects.map(project => {
+    for (const path of project.paths ?? []) {
+      const key = pathKey(path);
+      origins.set(key, origins.has(key) && origins.get(key) !== project.id ? '' : project.id);
+    }
+    return { id: project.id, name: normalize(project.name) };
+  });
+  return paths.map(path => {
+    let parent = pathKey(path);
+    while (parent.includes('/')) {
+      parent = parent.slice(0, parent.lastIndexOf('/'));
+      const id = origins.get(parent);
+      if (id !== undefined) return { id, reason: id ? '项目目录匹配' : '多个项目共用此目录' };
+    }
     const stem = normalize(fileName(path).replace(/\.[^.]+$/, ''));
-    const matches = data.projectIndex.filter(project => normalize(project.name).length >= 3 && stem.includes(normalize(project.name)));
-    return matches.length === 1 ? matches[0].id : '';
-  }));
+    const matches = names.filter(project => project.name.length >= 3 && stem.includes(project.name));
+    return matches.length === 1 ? { id: matches[0].id, reason: '文件名匹配' }
+      : { id: '', reason: matches.length ? '文件名匹配多个项目' : '未匹配' };
+  });
+}
+
+function AssignForm({ paths, data, assign, initialProjectId }: {
+  paths: string[]; data: Snapshot; assign: (groups: Map<string, string[]>) => Promise<void>; initialProjectId?: string;
+}) {
+  const [suggestions] = useState(() => suggestProjects(paths, data.projectIndex));
+  const [targets, setTargets] = useState(() => suggestions.map(item => initialProjectId ?? item.id));
+  const count = targets.filter(Boolean).length;
   return <form className="wb-fields" onSubmit={event => {
     event.preventDefault();
     const groups = new Map<string, string[]>();
     for (const [i, path] of paths.entries()) {
       if (targets[i]) groups.set(targets[i], [...(groups.get(targets[i]) ?? []), path]);
     }
-    void assign(groups);
+    if (groups.size) void assign(groups);
   }}>
-    <p>按文件名显示可匹配的项目，请核对后保存。</p>
-    {paths.map((path, index) => <ProjectSelect key={`${path}-${index}`} label={fileName(path)} projects={data.projectIndex} value={targets[index]}
-      onChange={value => setTargets(previous => previous.map((target, i) => i === index ? value : target))} />)}
-    <div className="wb-form-actions"><button className="primary" type="submit" disabled={targets.some(target => !target)}>保存样片归属</button></div>
+    <p>优先匹配项目目录，其次匹配文件名。只保存已选择项目的样片。</p>
+    {paths.length > 1 && count < paths.length && <ProjectSelect label="将剩余样片统一分配到" projects={data.projectIndex} value="" optional
+      onChange={value => setTargets(previous => previous.map(target => target || value))} />}
+    <div className="wb-row wb-space">
+      <span>已选 {count} / {paths.length} 条</span>
+      <div className="wb-row wb-actions">
+        {paths.length > 1 && <button type="button" onClick={() => setTargets(suggestions.map(item => item.id))}>恢复匹配</button>}
+        <button className="primary" type="submit" disabled={!count}>保存样片归属</button>
+      </div>
+    </div>
+    {paths.map((path, index) => <div className="wb-assignment" key={`${path}-${index}`}>
+      <ProjectSelect optional label={fileName(path)} projects={data.projectIndex} value={targets[index]}
+        onChange={value => setTargets(previous => previous.map((target, i) => i === index ? value : target))} />
+      <small title={path}>{targets[index] === suggestions[index].id ? suggestions[index].reason : targets[index] ? '已指定' : '暂不分配'} · {path}</small>
+    </div>)}
   </form>;
 }
 

@@ -1,6 +1,8 @@
 mod disk;
 mod export;
+pub(crate) mod files;
 mod model;
+pub(crate) mod review;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,8 @@ pub struct Workbench {
     scan: Mutex<ScanJob>,
     export: Mutex<ExportJob>,
     dialog_open: AtomicBool,
+    files: files::FileIndex,
+    review: review::Runtime,
 }
 
 impl Workbench {
@@ -84,6 +88,8 @@ impl Workbench {
     }
 
     pub fn pause_for_shutdown(&self) {
+        self.files.pause();
+        self.review.stop();
         if let Ok(job) = self.scan.lock() {
             if let Some(cancel) = &job.control {
                 let _ = cancel.compare_exchange(RUN, PAUSE, Ordering::SeqCst, Ordering::SeqCst);
@@ -202,6 +208,7 @@ pub struct ProjectIndex {
     pub id: String,
     pub name: String,
     pub month: Option<String>,
+    pub paths: Vec<PathBuf>,
 }
 
 fn snapshot(data: &Catalog, period: &str) -> Result<Snapshot> {
@@ -222,6 +229,7 @@ fn snapshot(data: &Catalog, period: &str) -> Result<Snapshot> {
             id: p.id.clone(),
             name: p.name.clone(),
             month: p.month.clone(),
+            paths: p.origins.iter().map(|o| o.path.clone()).collect(),
         })
         .collect();
     project_index.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
@@ -436,6 +444,9 @@ pub async fn workbench_scan(a: State<'_, Host>, action: ScanAction) -> Result<()
             let _guard = work_guard;
             let _priority = disk::LowPriority::new();
             let (point, result) = scan_loop(&bench, &store, point, &flag, started);
+            if result.is_ok() && point.frontier.is_empty() && flag.load(Ordering::SeqCst)==RUN {
+                bench.review.request();
+            }
             if let Ok(mut job) = bench.scan.lock() {
                 let phase = match (
                     &result,
@@ -544,7 +555,7 @@ pub async fn workbench_pick(
     window: WebviewWindow,
     kind: String,
 ) -> Result<Vec<PathBuf>> {
-    if !matches!(kind.as_str(), "scan" | "project" | "destination" | "video") {
+    if !matches!(kind.as_str(), "scan" | "outputs" | "project" | "destination" | "video") {
         return Err("选择类型无效".into());
     }
     if a.workbench.dialog_open.swap(true, Ordering::SeqCst) {
@@ -574,7 +585,20 @@ pub async fn workbench_open(
     id: String,
 ) -> Result<()> {
     let (bench, store) = (a.workbench.clone(), a.store.clone());
+    let directory = a.directory.clone();
     let (path, reveal) = blocking(move || match kind.as_str() {
+        "candidate" => {
+            let video = bench.review.preview(&id)?;
+            bench.read(&store, |data| {
+                if review::allowed(data, &video.path, &directory) && disk::is_video(&video.path) {
+                    Ok(())
+                } else {
+                    Err("候选已超出筛选范围".into())
+                }
+            })?;
+            disk::video_metadata(&video)?;
+            Ok((video.path, false))
+        }
         "project" => {
             let origins = bench.read(&store, |data| {
                 data.projects
@@ -689,7 +713,8 @@ pub async fn workbench_export(
                 Ok(())
             })?;
         }
-        let data = bench.read(&store, |data| Ok(data.clone()))?;
+        let mut data = bench.read(&store, |data| Ok(data.clone()))?;
+        bench.review.add_copies(&mut data)?;
         let cancel = Arc::new(AtomicBool::new(false));
         runtime.status = ExportStatus {
             phase: "running",

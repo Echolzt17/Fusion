@@ -49,7 +49,7 @@ export function ScanBar({ data, status, action, configure, busy }: {
       </div>
       <div className="wb-row wb-actions">
         <button onClick={configure} disabled={isScanning || busy}>调整范围</button>
-        <button className="primary" onClick={() => action('start')} disabled={isScanning || busy}>开始扫描</button>
+        <button className="primary" onClick={() => action('start')} disabled={isScanning || busy}>识别制作项目</button>
       </div>
     </div>
     {phase && phase !== 'idle' && <div className="wb-scan-status" aria-label="扫描进度">
@@ -163,9 +163,9 @@ export function Cover({ video }: { video?: Video }) {
   </div>;
 }
 
-export function ProjectCard({ project, month, category, selection, checked, onCheck, open, add, play, list }: {
-  project: Project; month: string; category: Category; selection: boolean; checked: boolean; list: boolean;
-  onCheck: () => void; open: () => void; add: () => void; play: (video: Video) => void;
+export function ProjectCard({ drafts, project, month, category, selection, checked, onCheck, open, add, play, remove, list }: {
+  drafts?: number; project: Project; month: string; category: Category; selection: boolean; checked: boolean; list: boolean;
+  onCheck: () => void; open: () => void; add: () => void; play: (video: Video) => void; remove: () => void;
 }) {
   const works = project.works.filter(work => (work.monthOverride ?? project.month) === month);
   const videos = works.flatMap(work => final(work) ?? []);
@@ -180,7 +180,12 @@ export function ProjectCard({ project, month, category, selection, checked, onCh
     {!list && <button className="wb-card-cover" aria-label={videos.length ? `播放 ${videos[0].name}` : `查看 ${project.name}`}
       onClick={videos.length ? () => play(videos[0]) : open}><Cover video={videos[0]} /></button>}
     <div className="wb-project-content">
-      <button className="wb-project-name" onClick={open}>{project.name}</button>
+      <div className="wb-row wb-project-title">
+        <button className="wb-project-name" onClick={open}>{project.name}</button>
+        <button type="button" className="wb-mini wb-delete-project" onClick={remove}
+          aria-label={`删除项目「${project.name}」`} title="从工作台删除项目，保留本地文件">删除</button>
+      </div>
+      {!!drafts && <p className="wb-drafts">{!project.works.length && '待定稿 · '}样片 {drafts} 版</p>}
       {summary && <p>{summary}</p>}
       <div className="wb-row wb-space wb-card-meta">
         <span>{videos.length ? `${videos.length} 条样片` : '尚未添加样片'}

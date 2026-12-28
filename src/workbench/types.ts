@@ -15,7 +15,7 @@ export type Project = {
   id: string; name: string; categoryId: string; created: string | null; month: string | null;
   details: Details; origins: Origin[]; works: Work[];
 };
-export type ProjectIndex = Pick<Project, 'id' | 'name' | 'month'>;
+export type ProjectIndex = Pick<Project, 'id' | 'name' | 'month'> & { paths?: string[] };
 export type Candidate = {
   id: string; name: string; origin: Origin; created: string | null; categoryId: string;
   evidence: string; conflict: boolean;

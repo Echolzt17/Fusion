@@ -5,6 +5,8 @@ import { RecordSelector } from './RecordSelector';
 import { Categories } from './workbench/forms';
 import { Dashboard, ExportPanel, FolderIcon, MonthPicker, ProjectCard, ScanBar, TypeOverview } from './workbench/views';
 import { Editor, type Panel } from './workbench/editor';
+import { VideoReview } from './workbench/VideoReview';
+import { LocalFiles } from './workbench/LocalFiles';
 import {
   duration, final, isVideoPath, sumDuration, todayMonth,
   type ArchiveKind, type Change, type Edit, type Project, type Rework, type ScanAction, type Snapshot, type Status,
@@ -16,9 +18,11 @@ const internalDrop = 'application/x-fusion-workbench-project';
 const scanActive = (scan: Status['scan'] | undefined) => !!scan && ['running', 'pausing', 'stopping'].includes(scan.phase);
 
 export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; onReady?: () => void }) {
+  const [view, setView] = useState<'projects' | 'files'>('projects');
   const [month, setMonth] = useState(todayMonth);
   const [annual, setAnnual] = useState(false);
   const [data, setData] = useState<Snapshot>();
+  const [drafts, setDrafts] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<Status>();
   const [panel, setPanel] = useState<Panel>();
   const [detail, setDetail] = useState<Project>();
@@ -124,8 +128,15 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
     }
   }
 
-  const save = (edit: Edit) => perform('正在保存', () => invoke<string | null>('workbench_edit', { edit }));
-  const choose = async (kind: 'scan' | 'project' | 'destination' | 'video') =>
+  const save = async (edit: Edit) => {
+    const result = await perform('正在保存', () => invoke<string | null>('workbench_edit', { edit }));
+    if (edit.type === 'removeProject' && result !== undefined) {
+      setSelected(current => current.filter(id => id !== edit.id));
+      setDetail(current => current?.id === edit.id ? undefined : current);
+    }
+    return result;
+  };
+  const choose = async (kind: 'scan' | 'outputs' | 'project' | 'destination' | 'video') =>
     await perform('请选择文件或目录', () => invoke<string[]>('workbench_pick', { kind }), false) ?? [];
   const scan = (action: ScanAction) => { void perform('正在切换扫描状态', () => invoke('workbench_scan', { action })); };
   const open = (kind: 'project' | 'video' | 'export', id: string) => {
@@ -206,13 +217,14 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
     if (sort === 'duration') return (sumDuration(bw) ?? -1) - (sumDuration(aw) ?? -1);
     return (b.created ?? '').localeCompare(a.created ?? '') || a.name.localeCompare(b.name, 'zh-CN');
   });
-  const hasSamples = (p: Project) => p.works.some(work => (work.monthOverride ?? p.month) === month && final(work));
+  const hasSamples = (p: Project) => !!drafts[p.id] || p.works.some(work => (work.monthOverride ?? p.month) === month && final(work));
   const listed = projects.filter(p => p.month === month || p.works.some(work => (work.monthOverride ?? p.month) === month));
   const withVideo = listed.filter(hasSamples).length;
   const visible = listed.filter(p =>
     (!category || p.categoryId === category) &&
     (filter === 'all' || hasSamples(p) === (filter === 'with')) &&
-    (!query.trim() || [p.name, p.details.publication.platform, p.details.publication.accountName, ...p.works.map(w => w.name)]
+    (!query.trim() || [p.name, p.details.publication.platform, p.details.publication.accountName, ...p.origins.map(o => o.path),
+      ...p.works.flatMap(w => [w.name, ...w.videos.map(video => video.name)])]
       .some(value => value.toLowerCase().includes(query.trim().toLowerCase())))
   );
 
@@ -223,13 +235,21 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
   }
 
   return <div className="wb" ref={root}>
-    <MonthPicker month={month} current={todayMonth()} onChange={changeMonth} annual={annual} onAnnual={setAnnual} />
+    <nav className="wb-row wb-segment wb-view-switch" aria-label="工作台视图">
+      <button aria-pressed={view === 'projects'} onClick={() => { setView('projects'); changePanel(); }}>项目月报</button>
+      <button aria-pressed={view === 'files'} onClick={() => { setView('files'); changePanel(); }}>本地文件</button>
+    </nav>
+    {view === 'projects' && <MonthPicker month={month} current={todayMonth()} onChange={changeMonth} annual={annual} onAnnual={setAnnual} />}
     {!panel && busy && <div className="wb-message" role="status">{busy}…</div>}
     {!panel && notice && <div className="wb-message" role="status">{notice}</div>}
     {!panel && error && <div className="wb-message wb-error" role="alert">{error}{!data && <button onClick={() => void perform('正在重试', refreshStatus, false)}>重试</button>}</div>}
-    {!ready && !error && <section className="wb-panel" role="status">正在加载工作台…</section>}
-    {ready && <>
-      <ScanBar data={data} status={status?.scan} action={scan} configure={() => changePanel({ kind: 'scope' })} busy={busyOrDisabled} />
+    {view === 'files' && <LocalFiles disabled={busyOrDisabled} onSamples={data ? paths => changePanel({ kind: 'assign', paths }) : undefined} />}
+    {view === 'projects' && !ready && !error && <section className="wb-panel" role="status">正在加载工作台…</section>}
+    {view === 'projects' && ready &&
+      <ScanBar data={data} status={status?.scan} action={scan} configure={() => changePanel({ kind: 'scope' })} busy={busyOrDisabled} />}
+    {data && <VideoReview visible={view === 'projects' && ready && !annual} disabled={busyOrDisabled}
+      revision={data.revision} projects={data.projectIndex} choose={() => choose('outputs')} refresh={refreshStatus} updateDrafts={setDrafts} />}
+    {view === 'projects' && ready && <>
       <Dashboard data={data} annual={annual} onMonth={period => { changeMonth(period); setAnnual(false); }} />
       {!annual && <>
         <div className="wb-overview">
@@ -248,7 +268,7 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
               <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>)}
           </div>
           <div className="wb-project-toolbar">
-            <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索项目或作品…" aria-label="搜索项目或作品" />
+            <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="筛选本月项目、作品或样片…" aria-label="搜索项目或作品" />
             <RecordSelector compact closeOnSelect align="start" label="筛选工作类型" value={category} onChange={setCategory}
               options={[{ value: '', label: '全部类型' }, ...data.categories.map(c => ({ value: c.id, label: c.name }))]} />
             <RecordSelector compact closeOnSelect align="start" label="项目排序" value={sort} onChange={setSort} options={[
@@ -272,7 +292,7 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
           </div>}
           {!visible.length && <div className="wb-panel wb-empty"><FolderIcon />
             <h3>{data.projectIndex.length ? '没有符合条件的项目' : '开始整理你的工作成果'}</h3>
-            <p>{data.projectIndex.length ? '可以切换月份、调整筛选或添加一个项目。' : '点击「开始扫描」发现项目，也可手动添加。'}</p>
+            <p>{data.projectIndex.length ? '可以切换月份、调整筛选或添加一个项目。' : '点击「识别制作项目」，也可手动添加。'}</p>
           </div>}
           {data.categories.map(group => {
             const items = visible.filter(p => p.categoryId === group.id);
@@ -290,8 +310,9 @@ export function PersonalWorkbench({ disabled, onReady }: { disabled: boolean; on
               <summary><span className="wb-type-dot" /><strong>{group.name}</strong>
                 <span>{total?.projects ?? 0} 项 · {total?.works ?? 0} 条{total?.durationSeconds != null ? ` · ${duration(total.durationSeconds)}` : ''}</span></summary>
               {!!items.length && <div className={list ? 'wb-list' : 'wb-cards'}>
-                {items.map(project => <ProjectCard key={project.id} project={project} month={month} category={group} selection={selection}
+                {items.map(project => <ProjectCard key={project.id} drafts={drafts[project.id]} project={project} month={month} category={group} selection={selection}
                   checked={selected.includes(project.id)} onCheck={() => setSelected(current => current.includes(project.id) ? current.filter(id => id !== project.id) : [...current, project.id])}
+                  remove={() => changePanel({ kind: 'deleteProject', project })}
                   open={() => updateProject(project.id)} add={() => void pickSamples(project.id)} play={video => open('video', video.id)} list={list} />)}
               </div>}
             </details>;

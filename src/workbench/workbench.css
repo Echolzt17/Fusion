@@ -242,6 +242,19 @@
 .wb button.wb-project-name, .wb button.wb-card-cover { display: block; padding: 0; min-height: 0; border: 0; background: transparent; text-align: left; }
 .wb button.wb-project-name { font-size: 13px; width: 100%; white-space: normal; overflow-wrap: anywhere; font-weight: 650; }
 .wb button.wb-project-name:hover { color: var(--accent); }
+.wb-project-title { gap: 6px; }
+.wb-project-title .wb-project-name { min-width: 0; flex: 1; }
+.wb .wb-delete-project, .wb-sheet .wb-delete-project {
+  flex: none; color: #aa3047; margin-left: auto; background: transparent;
+}
+[data-theme=dark] .wb-delete-project { color: #ff9bb1; }
+.wb .wb-delete-project:hover, .wb-sheet .wb-delete-project:hover {
+  background: color-mix(in srgb, currentColor 9%, transparent); border-color: currentColor;
+}
+.wb-delete-confirm { overflow-wrap: anywhere; line-height: 1.6; }
+.wb-delete-confirm small { color: var(--muted); }
+.wb-sheet .wb-confirm-delete { color: white; background: #b32741; border-color: #b32741; }
+.wb-sheet .wb-confirm-delete:hover { background: #951c32; }
 .wb button.wb-card-cover { width: 100%; border-radius: 0; }
 .wb .wb-card-cover:focus-visible { outline-offset: -4px; }
 .wb button.wb-mini { padding: 2px 7px; min-height: 24px; font-size: 11px; }
@@ -305,6 +318,8 @@ dialog.overlay:has(>.wb-drawer)[open] { place-items: stretch end; padding: 0; }
 .wb-icon-button { min-width: 32px; align-self: center; font-size: 18px !important; }
 .wb-fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .wb-fields { display: grid; gap: 12px; }
+.wb-assignment { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.wb-assignment small { color: var(--muted); }
 .wb-field, .wb-field-grid { min-width: 0; display: grid; gap: 5px; }
 .wb-field > span { font-size: 12px; color: var(--muted); }
 .wb-field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end; }
