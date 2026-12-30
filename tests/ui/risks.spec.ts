@@ -627,8 +627,9 @@ test('request log shows the accounts and result of a completed tool-step handove
       ...state.logs[0], operation: 'responses', account: 'fixture-b',
       diagnostic: { appVersion: '1.0.28', upstreamStatus: 200, responseType: 'sse',
         failureStage: null, proxySource: 'windows_static_configured', routing: 'completed_tool_step',
+        continuity: { verifiedItems: 30, toolsPaired: true, checkpoint: 'matched' },
         rollover: { fromAccount: 'fixture-a', toAccount: 'fixture-b', reason: 'quota_refusal',
-          attempts: 2, elapsedMs: 430, completed: true } },
+          attempts: 2, elapsedMs: 430, completed: true, remainingPercent: 86.5 } },
     }];
   });
   await page.getByRole('button', { name: '请求日志', exact: true }).click();
@@ -637,6 +638,47 @@ test('request log shows the accounts and result of a completed tool-step handove
   await expect(details).toContainText('原账号 fixture@example.test · 接力账号 second@example.test');
   await expect(details).toContainText('原账号明确拒绝额度，已由备用账号接续');
   await expect(details).toContainText('工具结果齐全，可在原聊天继续下一步');
+  await expect(details).toContainText('调用与结果已配齐');
+  await expect(details).toContainText('已核对 30 项原聊天记录');
+  await expect(details).toContainText('与本轮最近完成的步骤一致');
+  await expect(details).toContainText('备用账号剩余 87%');
+});
+
+test('a protected step shows exactly which cancelled request needs review', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.logs = [{ ...s.logs[0], account: null, operation: 'responses', status: 'continuity_unavailable',
+      diagnostic: { appVersion: '1.0.36', failureStage: 'request_validation', proxySource: 'unknown',
+        execution: { localHttpStatus: 409, upstreamAttempted: false },
+        continuity: { verifiedItems: 0, prior: { requestId: 'befcab27-c1cf-49da-828a-113544ede611',
+          cancelled: true, outputObserved: false, toolObserved: true, terminalReceived: false } } } }];
+  });
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  await page.getByText('诊断详情', { exact: true }).click();
+  const details = page.locator('.log-details').filter({ hasText: '诊断详情' });
+  await expect(details).toContainText('befcab27-c1cf-49da-828a-113544ede611');
+  await expect(details).toContainText('已取消，已收到工具调用，未收到终止事件');
+  await expect(details).toContainText('本次已在本机拦截，未发送上游');
+  await expect(details).toContainText('先核对工具结果');
+  await expect(details).not.toContainText('已收到输出');
+});
+
+test('the log distinguishes an encrypted agent handoff from a missing result', async ({page}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.logs = [{ ...s.logs[0], operation: 'responses', diagnostic: {
+      appVersion: '1.0.36', upstreamStatus: 200, responseType: 'sse', failureStage: null,
+      proxySource: 'external_direct', routing: 'encrypted_history', selection: 'bound_account',
+      continuity: { verifiedItems: 1, toolsPaired: true, blocker: 'encrypted_agent' },
+    }}];
+  });
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  await page.getByText('诊断详情', { exact: true }).click();
+  const details = page.locator('.log-details').filter({ hasText: '诊断详情' });
+  await expect(details).toContainText('协作消息含有原账号专属密文');
+  await expect(details).toContainText('调用与结果已配齐');
 });
 
 test('active request cancellation targets one request and waits for confirmation', async ({ page }) => {

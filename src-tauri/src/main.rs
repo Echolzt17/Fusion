@@ -677,6 +677,10 @@ async fn export_diagnostics(a: tauri::State<'_, App>, app: tauri::AppHandle) -> 
             .map(|mut l| {
                 l.account = None;
                 l.conversation_key = None;
+                if let Some(d) = l.diagnostic.as_mut() {
+                    d.rollover = None;
+                    d.continuity = None;
+                }
                 l
             })
             .collect();

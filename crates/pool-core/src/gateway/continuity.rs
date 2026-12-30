@@ -144,7 +144,9 @@ pub(super) fn pin(ctx: &Context, h: &HeaderMap, v: &Value) -> Result<Option<Stri
 
 /// In native collaboration calls the child's encrypted content part can be
 /// carried inside the parent's serialized message argument. Only inspect the
-/// dedicated message field of these tools. Plaintext handoffs need no owner.
+/// dedicated message field of these tools. The native client puts even a
+/// prefix-free message in the child's encrypted_content field. Plaintext
+/// agent_message input_text parts are a separate wire type.
 pub(super) fn agent_handoff_key(item: &Value) -> Option<String> {
     if !collaboration::is_message_call(item) {
         return None;
@@ -153,13 +155,20 @@ pub(super) fn agent_handoff_key(item: &Value) -> Option<String> {
     struct Handoff<'a> {
         #[serde(borrow)]
         message: std::borrow::Cow<'a, str>,
+        #[serde(default, borrow)]
+        task_name: Option<std::borrow::Cow<'a, str>>,
+        #[serde(default, borrow)]
+        target: Option<std::borrow::Cow<'a, str>>,
     }
     let handoff: Handoff = serde_json::from_str(item["arguments"].as_str()?).ok()?;
-    // Recognize the opaque base64url envelope emitted by the native client.
-    // Ownership comes from observing upstream output, never from its prefix.
+    // Continue recognizing older message-only envelopes. Ownership always
+    // comes from observing upstream output, never from the argument alone.
     let envelope = &handoff.message;
-    (envelope.starts_with("gAAAA")
-        && envelope.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'=')))
+    let recipient = if item["name"] == "spawn_agent" { handoff.task_name } else { handoff.target };
+    let addressed = recipient.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let legacy = envelope.starts_with("gAAAA")
+        && envelope.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
+    (!envelope.is_empty() && (legacy || addressed))
         .then(|| binding_key("opaque", envelope))
 }
 pub(crate) fn output_keys(value: &Value) -> Vec<String> {

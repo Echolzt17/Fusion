@@ -18,16 +18,24 @@ pub(super) fn awaiting_agent(input: &Value) -> bool {
 // Early deltas stream normally. Preserve every byte and bound time and memory.
 const MAX_TAIL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TAIL_WAIT: Duration = Duration::from_secs(15);
+// Tool consumers can advance immediately on output_item.done. Wait only at
+// that boundary for a nearby terminal. Do not delay text or argument deltas.
+const TOOL_TAIL_WAIT: Duration = Duration::from_millis(450);
 
 pub(super) struct CompletionTail {
     enabled: bool,
     bytes: Vec<u8>,
     deadline: Option<Instant>,
+    wait: Duration,
 }
 
 impl CompletionTail {
     pub(super) fn new(enabled: bool) -> Self {
-        Self { enabled, bytes: Vec::new(), deadline: None }
+        Self { enabled, bytes: Vec::new(), deadline: None, wait: MAX_TAIL_WAIT }
+    }
+
+    pub(super) fn tool_step(enabled: bool) -> Self {
+        Self { wait: TOOL_TAIL_WAIT, ..Self::new(enabled) }
     }
 
     pub(super) fn hold(&mut self, chunk: &Bytes, item_done: bool) -> bool {
@@ -41,7 +49,7 @@ impl CompletionTail {
             self.enabled = false;
             return false;
         }
-        self.deadline.get_or_insert_with(|| Instant::now() + MAX_TAIL_WAIT);
+        self.deadline.get_or_insert_with(|| Instant::now() + self.wait);
         self.bytes.extend_from_slice(chunk);
         true
     }

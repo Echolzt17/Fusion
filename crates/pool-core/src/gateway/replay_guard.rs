@@ -217,7 +217,15 @@ mod tests {
 
 /// A distinct durable reservation for a native turn whose last model step
 /// can have executed. A modified body cannot bypass this reservation.
-pub(super) fn claim_turn_step(ctx: &Context, turn: &str) -> Result<NativeReplayClaim> {
+pub(super) fn claim_turn_step(a: &mut super::Audit, chat: &str, turn: &str) -> Result<NativeReplayClaim> {
     let digest = super::binding_key("responses-step/v1", turn);
-    ctx.accounts.store.claim_native_replay(digest.split_once(':').unwrap().1, &[])
+    let digest = digest.split_once(':').unwrap().1;
+    let store = &a.ctx.accounts.store;
+    let result = store.claim_step(digest, &a.id);
+    if result.as_ref().is_err_and(|e| e == crate::storage::replay_guard::ALREADY_CLAIMED) {
+        if let Some(prior) = store.prior_step(digest, chat) {
+            a.diagnostic.continuity.get_or_insert_with(Default::default).prior = Some(prior);
+        }
+    }
+    result
 }

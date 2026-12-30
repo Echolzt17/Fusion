@@ -186,6 +186,8 @@ pub struct RequestDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<RoutingDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<ContinuityEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollover: Option<AccountRollover>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<fusion_report_protocol::FailureDetails>,
@@ -213,6 +215,63 @@ pub struct AccountRollover {
     pub attempts: usize,
     pub elapsed_ms: u64,
     pub completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_percent: Option<f64>,
+}
+
+/// Local-only decisions. No client IDs, opaque values, argument strings or content.
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuityEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<HistoryBlocker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_paired: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CheckpointStatus>,
+    #[serde(default)]
+    pub verified_items: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior: Option<PriorStep>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryBlocker {
+    EncryptedAgent,
+    EncryptedArguments,
+    UnverifiedEnvelope,
+    UnknownReasoning,
+    Compaction,
+    RemoteSearch,
+    ImageReference,
+    TurnMismatch,
+    IncompleteTools,
+    UnsupportedTail,
+    NoTurnOwner,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointStatus {
+    Expanded,
+    Matched,
+    Missing,
+    Mismatch,
+    OptionsChanged,
+    UnsupportedDelta,
+    TooLarge,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorStep {
+    /// UUID generated locally by Fusion for the exact holder of this reservation.
+    pub request_id: String,
+    pub cancelled: bool,
+    pub output_observed: bool,
+    pub tool_observed: bool,
+    pub terminal_received: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]

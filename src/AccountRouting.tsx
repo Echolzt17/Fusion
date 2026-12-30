@@ -19,7 +19,7 @@ const routing: Record<string, string> = {
   missing_chat_identity: '缺少聊天标识，不能安全跨账号接力',
   server_reference: '包含账号专属引用，保持原账号',
   missing_history: '缺少完整历史，保持原账号',
-  tool_continuation: '工具执行中的续轮保持原账号',
+  tool_continuation: '本步骤尚未满足换号条件，保持原账号',
   encrypted_history: '包含无法安全迁移的密文历史，保持原账号',
   unsupported_control: '历史控制信息尚不支持跨账号接力',
   unsupported_content: '历史内容尚不支持跨账号接力',
@@ -28,6 +28,7 @@ const routing: Record<string, string> = {
 };
 export function requestSelectionText(log: Log): string {
   const d = log.diagnostic;
+  if (d?.continuity?.prior) return '上一请求的执行结果尚未确认，本次已在本机拦截，未发送上游';
   const rollover = d?.rollover;
   const reasons: Record<string, string> = {
     low_quota: '原账号额度不足',
@@ -54,8 +55,59 @@ export function requestSelectionText(log: Log): string {
       && q.remainingPercent != null && q.remainingPercent <= q.reservePercent && !q.backupAvailable
       && !rollover ? '没有余量超过门槛的空闲备用账号' : null,
   ].filter(Boolean).join('，');
-  return [handover, d?.selection ? selection[d.selection] : null, d?.routing ? routing[d.routing] : null, evidence]
+  return [handover, !rollover && d?.selection ? selection[d.selection] : null, d?.routing ? routing[d.routing] : null, evidence]
     .filter(Boolean).join('；') || '历史未记录选用依据，无法确认是否满足切换条件';
+}
+
+const blockers: Record<string, string> = {
+  encrypted_agent: '协作消息含有原账号专属密文',
+  encrypted_arguments: '工具参数中有无法核对的加密内容',
+  unverified_envelope: '这项加密记录无法与原聊天已完成的可读内容核对',
+  unknown_reasoning: '无法确认推理记录的原账号',
+  compaction: '压缩历史缺少可独立使用的完整内容',
+  remote_search: '网页搜索依赖原账号的服务端记录',
+  image_reference: '图片或文件依赖原账号的引用',
+  turn_mismatch: '当前步骤仍归属原轮次',
+  incomplete_tools: '工具调用和结果未完整配对',
+  unsupported_tail: '最后一项无法确认为新消息或已完成的工具步骤',
+  no_turn_owner: '找不到本次工具步骤的原轮次归属',
+};
+const checkpoints: Record<string, string> = {
+  expanded: '已用同一轮的完成记录补全历史',
+  matched: '与本轮最近完成的步骤一致',
+  missing: '没有可用的本轮记录',
+  mismatch: '与最近的响应、轮次或账号不匹配',
+  options_changed: '工具或请求选项已变化，无法补全历史',
+  unsupported_delta: '本次增量内容无法安全合并',
+  too_large: '合并后的历史超过内存检查点上限',
+};
+
+export function ContinuityDetails({ log }: { log: Log }) {
+  const d = log.diagnostic;
+  const info = d?.continuity;
+  if (!info) return null;
+  const prior = info.prior;
+  if (prior) return <>
+    <dt>关联请求</dt><dd>{prior.requestId}</dd>
+    <dt>上一请求</dt><dd>{[
+      prior.cancelled ? '已取消' : '执行结果待核对',
+      prior.outputObserved && '已收到输出',
+      prior.toolObserved && '已收到工具调用',
+      prior.terminalReceived ? '已收到终止事件' : '未收到终止事件',
+    ].filter(Boolean).join('，')}</dd>
+    <dt>如何继续</dt><dd>先核对{prior.toolObserved ? '工具结果和已完成的操作' : '原请求进度'}，再在原聊天发一条新消息，说明从哪一步继续。</dd>
+  </>;
+  const remaining = d?.rollover?.remainingPercent;
+  return <>
+    {info.blocker && blockers[info.blocker] && <><dt>接力限制</dt><dd>{blockers[info.blocker]}</dd></>}
+    {info.toolsPaired != null && <><dt>工具结果</dt><dd>{info.toolsPaired ? '调用与结果已配齐' : '未完整配对'}</dd></>}
+    {info.verifiedItems > 0 && <><dt>可读历史</dt><dd>已核对 {info.verifiedItems} 项原聊天记录</dd></>}
+    {info.checkpoint && checkpoints[info.checkpoint] && <><dt>检查点</dt><dd>{checkpoints[info.checkpoint]}</dd></>}
+    {d?.rollover && <><dt>接力时余量</dt><dd>{remaining == null ? '备用账号余量未知' : '备用账号剩余 ' + quotaPercent(remaining)}</dd></>}
+    {d?.execution?.upstreamAttempted && d.execution.firstByteReceived != null && <>
+      <dt>上游数据</dt><dd>{d.execution.firstByteReceived ? '已收到首字节' : '未观察到首字节'}</dd>
+    </>}
+  </>;
 }
 // Request start order, not completion order; model checks must never stand in for business.
 export function latestBusinessRequest(logs: Log[]): Log | undefined {

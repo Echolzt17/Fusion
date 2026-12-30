@@ -1,4 +1,5 @@
 use super::*;
+use crate::diagnostics::{ContinuityEvidence, HistoryBlocker};
 use std::collections::{HashMap, HashSet};
 
 /// A new local user turn may carry its complete, readable history to another
@@ -29,9 +30,21 @@ fn project_checked(v: &Value) -> std::result::Result<Value, BlockReason> {
     Ok(projected)
 }
 
+#[cfg(test)]
 pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
+    inspect(v, &mut ContinuityEvidence::default(), |_| false)
+}
+
+pub(super) fn inspect(
+    v: &Value,
+    evidence: &mut ContinuityEvidence,
+    verified: impl Fn(&Value) -> bool,
+) -> std::result::Result<(), BlockReason> {
     if ["previous_response_id", "conversation", "conversation_id"].iter().any(|k| !v[*k].is_null())
         || continuity::has_account_reference(&HeaderMap::new(), v) {
+        if v["previous_response_id"].is_null() && v["conversation"].is_null() && v["conversation_id"].is_null() {
+            evidence.blocker = Some(HistoryBlocker::ImageReference);
+        }
         return Err(BlockReason::ServerReference);
     }
     if v["input"].is_string() { return Ok(()); }
@@ -39,13 +52,9 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
     let latest = input.iter().rev().find(|item| !matches!(item["type"].as_str(),
         Some("additional_tools" | "configuration_update")))
         .ok_or(BlockReason::MissingHistory)?;
-    let tool_result = matches!(latest["type"].as_str(), Some("function_call_output" | "custom_tool_call_output"));
-    if latest["role"] != "user" && !tool_result {
-        return Err(BlockReason::NotNewUserTurn);
-    }
-    if !input.iter().any(|item| item["role"] == "user") {
-        return Err(BlockReason::MissingHistory);
-    }
+    let next_step = is_tool_step(v);
+    let has_user = input.iter().any(|item| item["role"] == "user"
+        && item["type"].as_str().unwrap_or("message") == "message");
     if v.as_object().is_some_and(|fields| fields.iter().any(|(key, value)|
         !matches!(key.as_str(), "input" | "tools" | "text" | "response_format" | "client_metadata") &&
         (private_field(key) && !value.is_null() || contains_private_field(value)))) {
@@ -54,12 +63,36 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
     let mut calls = HashMap::new();
     let mut seen = HashSet::new();
     let notifications = exec_notifications(input);
+    let mut blocked = None;
     for (index, item) in input.iter().enumerate() {
         let kind = item["type"].as_str().unwrap_or("message");
-        if !item["encrypted_content"].is_null()
-                && (kind != "reasoning" || !item["encrypted_content"].is_string())
-            || !item["encrypted_function_args"].is_null() || continuity::agent_handoff_key(item).is_some() {
-            return Err(BlockReason::EncryptedHistory);
+        let encrypted = !item["encrypted_content"].is_null();
+        let blocker = if matches!(kind, "compaction" | "compaction_trigger") {
+            Some(HistoryBlocker::Compaction)
+        } else if !item["encrypted_function_args"].is_null() {
+            Some(HistoryBlocker::EncryptedArguments)
+        } else if collaboration::is_message_call(item)
+            || kind == "agent_message" && item["content"].as_array().is_some_and(|parts|
+                parts.iter().any(|p| p["type"] == "encrypted_content" || !p["encrypted_content"].is_null())) {
+            Some(HistoryBlocker::EncryptedAgent)
+        } else if kind == "web_search_call" {
+            Some(HistoryBlocker::RemoteSearch)
+        } else if encrypted && (kind != "reasoning" || !item["encrypted_content"].is_string()) {
+            if verified(item) {
+                evidence.verified_items += 1;
+                None
+            } else {
+                Some(HistoryBlocker::UnverifiedEnvelope)
+            }
+        } else { None };
+        if let Some(reason) = blocker {
+            evidence.blocker.get_or_insert(reason);
+            blocked.get_or_insert(if reason == HistoryBlocker::RemoteSearch && !encrypted {
+                BlockReason::UnsupportedItem
+            } else { BlockReason::EncryptedHistory });
+            if matches!(kind, "compaction" | "compaction_trigger" | "agent_message" | "web_search_call") {
+                continue;
+            }
         }
         if item.as_object().is_some_and(|fields| fields.iter().any(|(key, value)|
             !matches!(key.as_str(), "encrypted_content" | "encrypted_function_args")
@@ -125,13 +158,28 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
                     return Err(BlockReason::UnsupportedContent);
                 }
             }
-            "function_call" | "custom_tool_call" => {
+            "function_call" | "custom_tool_call" | "tool_search_call" => {
                 let id = item["call_id"].as_str().filter(|s| !s.is_empty())
                     .ok_or(BlockReason::IncompleteTools)?;
-                if !seen.insert(id) || calls.insert(id, kind).is_some()
-                    || item["name"].as_str().is_none()
-                    || if kind == "function_call" { item["arguments"].as_str().is_none() }
-                       else { item["input"].as_str().is_none() } {
+                if !seen.insert(id) || calls.insert(id, (kind, item)).is_some()
+                    || !item["status"].is_null() && item["status"] != "completed"
+                    || if kind == "tool_search_call" {
+                        item["execution"] != "client" || !item["arguments"].is_object()
+                    } else {
+                        item["name"].as_str().is_none_or(str::is_empty)
+                            || (if kind == "function_call" { &item["arguments"] } else { &item["input"] }).as_str().is_none()
+                    } {
+                    return Err(BlockReason::IncompleteTools);
+                }
+            }
+            "tool_search_output" => {
+                // Client-side tool discovery has an explicit completed result.
+                // A hosted web search action does not carry the search results.
+                let id = item["call_id"].as_str().ok_or(BlockReason::IncompleteTools)?;
+                if !seen.contains(id) { return Err(BlockReason::UnsupportedItem); }
+                if !matches!(calls.remove(id), Some(("tool_search_call", _))) || item["execution"] != "client"
+                    || item["status"] != "completed" || !item["tools"].as_array().is_some_and(|tools|
+                        tools.iter().all(|tool| tool.is_object() && tool["type"].is_string())) {
                     return Err(BlockReason::IncompleteTools);
                 }
             }
@@ -146,7 +194,8 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
                 // unnamed orphan outputs still require a matching call.
                 if !named_external && !notifications.contains(&index) {
                     let id = item["call_id"].as_str().ok_or(BlockReason::IncompleteTools)?;
-                    if calls.remove(id) != Some(expected) {
+                    let Some((kind, call)) = calls.remove(id) else { return Err(BlockReason::IncompleteTools) };
+                    if kind != expected || !result_matches(call, item) {
                         return Err(BlockReason::IncompleteTools);
                     }
                 }
@@ -158,7 +207,20 @@ pub(super) fn check(v: &Value) -> std::result::Result<(), BlockReason> {
         }
     }
     if !calls.is_empty() { return Err(BlockReason::IncompleteTools); }
+    if !seen.is_empty() { evidence.tools_paired = Some(true); }
+    if let Some(reason) = blocked { return Err(reason); }
+    if !has_user { return Err(BlockReason::MissingHistory); }
+    if latest["role"] != "user" && !next_step {
+        evidence.blocker = Some(HistoryBlocker::UnsupportedTail);
+        return Err(BlockReason::NotNewUserTurn);
+    }
     Ok(())
+}
+
+fn result_matches(call: &Value, result: &Value) -> bool {
+    (result["status"].is_null() || result["status"] == "completed")
+        && ["name", "namespace"].iter().all(|key|
+            result[*key].is_null() || call[*key].is_null() || result[*key] == call[*key])
 }
 
 fn private_field(key: &str) -> bool {
@@ -166,7 +228,7 @@ fn private_field(key: &str) -> bool {
         | "conversation_id" | "file_id" | "generation_id" | "x-codex-turn-state" | "parent_response_id")
 }
 
-fn contains_private_field(value: &Value) -> bool {
+pub(super) fn contains_private_field(value: &Value) -> bool {
     match value {
         Value::Array(items) => items.iter().any(contains_private_field),
         Value::Object(fields) => fields.iter().any(|(key, value)|
@@ -203,7 +265,13 @@ pub(super) fn is_tool_step(v: &Value) -> bool {
     v["input"].as_array().and_then(|input| input.iter().rev().find(|item|
         !matches!(item["type"].as_str(), Some("additional_tools" | "configuration_update"))))
         .is_some_and(|item| matches!(item["type"].as_str(),
-            Some("function_call_output" | "custom_tool_call_output")))
+            Some("function_call_output" | "custom_tool_call_output" | "tool_search_output" | "agent_message")))
+}
+
+pub(super) fn agent_tail(v: &Value) -> bool {
+    v["input"].as_array().and_then(|items| items.iter().rev().find(|item|
+        !matches!(item["type"].as_str(), Some("additional_tools" | "configuration_update"))))
+        .is_some_and(|item| item["type"] == "agent_message")
 }
 
 /// Apply only after checking both the input structure and local ownership.
@@ -245,9 +313,9 @@ fn portable_content(value: &Value) -> bool {
     })
 }
 
-/// After a verified chat rollover, the desktop still holds old reasoning items
-/// in its local transcript. Remove only those foreign reasoning items; current
-/// account reasoning and all tool calls/results retain their native structure.
+/// After a verified chat rollover the desktop still holds the old items.
+/// A pinned request (such as compaction) may skip normal routing checks.
+/// Never unwrap an old call in that path without its corresponding result.
 pub(super) fn sanitize_rolled_history(ctx: &Context, h: &mut HeaderMap, v: &mut Value) -> Result<()> {
     let (keys, preferred) = chat_preference(ctx, h, v)?;
     let Some(account) = preferred else { return Ok(()); };
@@ -261,8 +329,30 @@ pub(super) fn sanitize_rolled_history(ctx: &Context, h: &mut HeaderMap, v: &mut 
     if !has_rolled(ctx, &keys, &account) { return Ok(()); }
     detach_turn_state(h, v);
     let Some(input) = v["input"].as_array_mut() else { return Ok(()); };
+    let mut complete = HashSet::new();
+    let mut pending = HashMap::new();
+    for (index, item) in input.iter().enumerate() {
+        let Some(id) = item["call_id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        match item["type"].as_str() {
+            Some("function_call" | "custom_tool_call") => { pending.insert(id, (index, item)); }
+            Some("function_call_output" | "custom_tool_call_output") => {
+                if let Some((start, call)) = pending.remove(id) {
+                    if (call["type"] == "function_call") == (item["type"] == "function_call_output")
+                        && result_matches(call, item) && portable_content(&item["output"]) {
+                        complete.insert(start);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let mut keep = Vec::with_capacity(input.len());
-    for mut item in std::mem::take(input) {
+    for (index, mut item) in std::mem::take(input).into_iter().enumerate() {
+        if !item["encrypted_content"].is_null() && item["type"] != "reasoning"
+            && (item["type"] == "message" || complete.contains(&index))
+            && keys.first().and_then(|chat| readable::owner(ctx, chat, &item)).is_some_and(|owner| owner != account) {
+            item.as_object_mut().unwrap().remove("encrypted_content");
+        }
         if item["type"] == "reasoning" {
             if let Some(encrypted) = item["encrypted_content"].as_str() {
                 let owner = ctx.accounts.store.binding(&binding_key("opaque", encrypted))?;
@@ -275,7 +365,8 @@ pub(super) fn sanitize_rolled_history(ctx: &Context, h: &mut HeaderMap, v: &mut 
             }
         }
         if matches!(item["type"].as_str().unwrap_or("message"),
-            "message" | "agent_message" | "function_call" | "function_call_output" | "custom_tool_call" | "custom_tool_call_output") {
+            "message" | "agent_message" | "function_call" | "function_call_output" | "custom_tool_call" | "custom_tool_call_output"
+                | "tool_search_call" | "tool_search_output") {
             if let Some(object) = item.as_object_mut() { object.remove("id"); }
         }
         keep.push(item);

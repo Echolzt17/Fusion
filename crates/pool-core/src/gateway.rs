@@ -1,4 +1,5 @@
-use crate::diagnostics::{AccountRollover, FailureStage, NetworkErrorKind, RequestDiagnostic, ResponseType, RolloverReason};
+use crate::diagnostics::{AccountRollover, CheckpointStatus, ContinuityEvidence, FailureStage, HistoryBlocker,
+    NetworkErrorKind, RequestDiagnostic, ResponseType, RolloverReason};
 use crate::{
     account::Accounts,
     scheduler::{binding_key, Lease, QueuePhase, Scheduler},
@@ -31,6 +32,7 @@ mod runtime;
 type RequestTracking = Option<axum::Extension<runtime::RequestHandle>>;
 pub(crate) mod continuity;
 mod portable;
+mod readable;
 mod checkpoint;
 mod collaboration;
 mod response_admission;
@@ -53,6 +55,8 @@ mod reliability_tests;
 mod catalog_tests;
 #[cfg(test)]
 mod rollover_tests;
+#[cfg(test)]
+mod continuity_tests;
 #[cfg(test)]
 mod native_rollover_tests;
 #[cfg(test)]
@@ -527,6 +531,7 @@ impl Audit {
             selection: None,
             quota_decision: None,
             routing: None,
+            continuity: None,
             rollover: None,
             details: None,
             execution: Some(fusion_report_protocol::Execution { active_requests: Some(ctx.requests.snapshot().len() as u32), ..Default::default() }),
@@ -690,11 +695,12 @@ impl Audit {
         self.diagnostic.network_error_kind = Some(kind);
         self.advice = format!("上游响应中断（{}）；执行状态无法确认，未自动重放", kind.description());
     }
-    fn rollover(&mut self, from: &str, to: &str, reason: RolloverReason, tries: usize) {
+    fn rollover(&mut self, from: &str, to: &crate::Account, reason: RolloverReason, tries: usize) {
         self.rollover_at.get_or_insert_with(Instant::now);
         self.diagnostic.rollover = Some(AccountRollover {
             from_account: from.to_owned(),
-            to_account: to.to_owned(),
+            to_account: to.id.clone(),
+            remaining_percent: crate::scheduler::remaining(to),
             reason,
             attempts: tries,
             elapsed_ms: 0,
@@ -881,7 +887,13 @@ struct ResponseStep {
 }
 
 impl ResponseStep {
-    fn complete(&mut self, a: &mut Audit, account: &str, output: Option<&Value>) -> Result<()> {
+    async fn complete(&mut self, a: &mut Audit, lease: &Lease, obs: &mut Observer) -> Result<()> {
+        let account = lease.account.id.as_str();
+        let response = obs.completed.as_ref();
+        let output = response.and_then(|r| obs.finished_items.reconcile(r));
+        if let (Some((chat, _)), Some(items)) = (&self.checkpoint_ids, output) {
+            readable::record(&a.ctx, chat, account, items)?;
+        }
         if let Some(route) = &self.route {
             if let Some(previous) = route.preferred.as_deref().filter(|id| *id != account) {
                 a.ctx.accounts.store.switch_task_bindings(
@@ -891,12 +903,20 @@ impl ResponseStep {
         if let Some(info) = a.diagnostic.rollover.as_mut() { info.completed = true; }
         if let Some(reservation) = self.reservation.as_mut() { reservation.dispatched = false; }
         self.reservation.take();
-        if let (Some((chat, turn)), Some(body), Some(output)) =
-            (self.checkpoint_ids.take(), self.checkpoint_input.take(), output) {
+        if let Some((chat, turn)) = self.checkpoint_ids.take() {
             if let Ok(mut checkpoints) = a.ctx.checkpoints.lock() {
-                checkpoints.record(chat, turn, account, body, output);
+                checkpoints.record(chat, turn, account, self.checkpoint_input.take(), response, output);
             }
         }
+        // No await between validating response.completed and committing the
+        // step. A quota refresh may be holding the account lock when the
+        // client disconnects, but that cannot undo a known completion.
+        a.diagnostic.details.get_or_insert_with(Default::default).terminal_event = Some("completed".into());
+        a.advice = "上游已确认该步骤完成，客户端取消接收。请核对结果，未自动重放".into();
+        if let Some(snapshot) = obs.quota.take() {
+            business_quota::save(a, lease, snapshot).await;
+        }
+        a.success();
         Ok(())
     }
 }
@@ -1108,16 +1128,29 @@ fn response_route(a: &mut Audit, h: &HeaderMap, v: &Value) -> Result<Option<Chat
     let turn = ids.iter().find(|key| key.starts_with("turn:"));
     let turn_owner = turn.map(|key| a.ctx.accounts.store.binding(key)).transpose()?.flatten();
     let mut expanded = None;
+    let mut evidence = ContinuityEvidence::default();
+    if !v["previous_response_id"].is_null() {
+        evidence.checkpoint = Some(CheckpointStatus::Mismatch);
+    }
     if let (Some(chat), Some(turn), Some(owner)) = (keys.first(), turn, turn_owner.as_deref()) {
         if v["previous_response_id"].is_string() && preferred.as_deref() == Some(owner)
             && !h.contains_key("conversation_id") && v["conversation"].is_null() && v["conversation_id"].is_null()
             && a.ctx.accounts.store.binding(&binding_key("response", v["previous_response_id"].as_str().unwrap()))?.as_deref() == Some(owner) {
-            expanded = a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.expand(chat, turn, owner, v);
+            match a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.expand(chat, turn, owner, v) {
+                Ok(body) => {
+                    expanded = Some(body);
+                    evidence.checkpoint = Some(CheckpointStatus::Expanded);
+                }
+                Err(reason) => evidence.checkpoint = Some(reason),
+            }
         }
     }
     let input = expanded.as_ref().unwrap_or(v);
     let tool_step = portable::is_tool_step(input);
-    let mut decision = match portable::check(input) {
+    let mut decision = match portable::inspect(input, &mut evidence, |item| {
+        keys.first().and_then(|chat| readable::owner(&a.ctx, chat, item)).is_some_and(|owner|
+            preferred.as_deref().is_some_and(|current| owner == current || portable::has_rolled(&a.ctx, &keys, current)))
+    }) {
         Ok(()) => if tool_step { Routing::CompletedToolStep } else { Routing::Portable },
         Err(portable::BlockReason::ServerReference) => Routing::ServerReference,
         Err(portable::BlockReason::MissingHistory) => Routing::MissingHistory,
@@ -1125,7 +1158,11 @@ fn response_route(a: &mut Audit, h: &HeaderMap, v: &Value) -> Result<Option<Chat
         Err(portable::BlockReason::EncryptedHistory) => Routing::EncryptedHistory,
         Err(portable::BlockReason::UnsupportedControl) => Routing::UnsupportedControl,
         Err(portable::BlockReason::UnsupportedContent) => Routing::UnsupportedContent,
-        Err(portable::BlockReason::IncompleteTools) => Routing::IncompleteTools,
+        Err(portable::BlockReason::IncompleteTools) => {
+            evidence.tools_paired = Some(false);
+            evidence.blocker.get_or_insert(HistoryBlocker::IncompleteTools);
+            Routing::IncompleteTools
+        }
         Err(portable::BlockReason::UnsupportedItem) => Routing::UnsupportedItem,
     };
     if h.contains_key("conversation_id") || continuity::has_account_reference(h, input) {
@@ -1133,24 +1170,30 @@ fn response_route(a: &mut Audit, h: &HeaderMap, v: &Value) -> Result<Option<Chat
     }
     if matches!(decision, Routing::Portable | Routing::CompletedToolStep) {
         decision = if tool_step && turn_owner.is_none() {
+            evidence.blocker = Some(HistoryBlocker::NoTurnOwner);
             Routing::ToolContinuation
         } else if turn_owner.is_some() && (!tool_step || turn_owner != preferred) {
+            evidence.blocker = Some(HistoryBlocker::TurnMismatch);
             Routing::BoundTurn
         } else if keys.is_empty() {
             Routing::MissingChatIdentity
         } else if opaque_keys(&input["input"]).iter().any(|key|
             !a.ctx.accounts.store.binding(key).is_ok_and(|owner| owner.is_some())) {
+            evidence.blocker = Some(HistoryBlocker::UnknownReasoning);
             Routing::EncryptedHistory
         } else { decision };
     }
     if decision == Routing::CompletedToolStep && expanded.is_none() {
         if let (Some(chat), Some(turn), Some(owner)) = (keys.first(), turn, turn_owner.as_deref()) {
-            if !a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.accepts_inline(chat, turn, owner, v) {
+            let status = a.ctx.checkpoints.lock().map_err(|_| "任务历史读取失败")?.inline_status(chat, turn, owner, v);
+            evidence.checkpoint = Some(status);
+            if status == CheckpointStatus::Mismatch || (portable::agent_tail(v) && status != CheckpointStatus::Matched) {
                 decision = Routing::ToolContinuation;
             }
         }
     }
     a.diagnostic.routing = Some(decision);
+    a.diagnostic.continuity = Some(evidence);
     Ok(matches!(decision, Routing::Portable | Routing::CompletedToolStep).then(|| ChatRouting {
         keys, preferred, bound_turn: turn.filter(|_| turn_owner.is_some()).cloned(), expanded,
     }))
@@ -1484,10 +1527,12 @@ struct Observer {
     response_model: Option<String>,
     streaming: bool,
     capture_completed: bool,
+    finished_items: checkpoint::FinishedItems,
     quota: Option<business_quota::Snapshot>,
     output_event_observed: bool,
     tool_call_observed: bool,
     output_item_done: bool,
+    tool_item_done: bool,
     failure_signal: Option<(u16, i64)>,
     terminal_event: Option<&'static str>,
     failure_class: Option<&'static str>,
@@ -1500,7 +1545,7 @@ impl Observer {
             if self.buffer.len() > MAX_EVENT_BYTES {
                 return Err("上游单条流事件超过限制".into());
             }
-            if !self.buffer.ends_with(b"\n\n") && !self.buffer.ends_with(b"\r\n\r\n") {
+            if !self.buffer.ends_with(b"\n\n") && !self.buffer.ends_with(b"\n\r\n") {
                 continue;
             }
             let frame = std::mem::take(&mut self.buffer);
@@ -1536,6 +1581,10 @@ impl Observer {
                 }
                 match v["type"].as_str() {
                     Some("response.completed") => {
+                        if !v["response"].is_object() || !v["response"]["error"].is_null()
+                            || !v["response"]["status"].is_null() && v["response"]["status"] != "completed" {
+                            return Err("上游完成事件包含冲突状态".into());
+                        }
                         self.terminal_event=Some("completed");
                         bind_output(ctx, &v["response"], account)?;
                         self.terminal = true;
@@ -1543,7 +1592,13 @@ impl Observer {
                             self.completed = Some(v["response"].take());
                         }
                     }
+                    Some("response.output_item.added") if self.capture_completed => {
+                        self.finished_items.announce(&v);
+                    }
                     Some("response.output_item.done") => {
+                        if self.capture_completed { self.finished_items.push(&v); }
+                        self.tool_item_done |= matches!(v["item"]["type"].as_str(),
+                            Some("function_call" | "custom_tool_call" | "tool_search_call"));
                         bind_output(ctx, &json!({"output":[v["item"].take()]}), account)?;
                         self.output_item_done = true;
                     }
@@ -1656,14 +1711,15 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     if let Some(text) = v["input"].as_str() {
         v["input"] = json!([{"role":"user","content":[{"type":"input_text","text":text}]}]);
     }
+    let checkpoint_ids = checkpoint::identities(&h, &v);
+    a.conversation_key = checkpoint_ids.as_ref().map(|(chat, _)| chat.clone());
     let mut replay = match native_claim(&mut a, &h, &v) { Ok(claim) => claim, Err(response) => return *response };
     let turn = match guard_turn(&mut a, &h, &v) { Ok(turn) => turn, Err(response) => return *response };
-    let checkpoint_ids = checkpoint::identities(&h, &v);
     let reservation = if let Some((chat, turn)) = &checkpoint_ids {
-        a.conversation_key = Some(chat.clone());
-        match replay_guard::claim_turn_step(&a.ctx, turn) {
+        match replay_guard::claim_turn_step(&mut a, chat, turn) {
             Ok(claim) => Some(ReplayReservation { ctx: a.ctx.clone(), claim, dispatched: false }),
             Err(message) if message == crate::storage::replay_guard::ALREADY_CLAIMED => {
+                a.diagnostic.failure_stage = Some(FailureStage::RequestValidation);
                 return a.error(StatusCode::CONFLICT, "continuity_unavailable",
                     "上一请求的执行结果尚未确认。本次未发送上游。请先核对工具结果，再在原聊天发送新消息，说明从哪一步继续");
             }
@@ -1680,8 +1736,13 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         }
     }
     let stream = v["stream"].as_bool().unwrap_or(false);
-    let mut completion_tail = collaboration::CompletionTail::new(
-        stream && reservation.is_some() && collaboration::awaiting_agent(&v["input"]));
+    let native_step = stream && reservation.is_some();
+    let awaiting_agent = native_step && collaboration::awaiting_agent(&v["input"]);
+    let mut completion_tail = if awaiting_agent {
+        collaboration::CompletionTail::new(true)
+    } else {
+        collaboration::CompletionTail::tool_step(native_step)
+    };
     v["stream"] = json!(true);
     v["store"] = json!(false);
     if v.get("instructions").is_none() { v["instructions"] = json!(""); }
@@ -1735,7 +1796,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                 crate::scheduler::SelectionReason::RequestFallback => RolloverReason::AuthorizationUnavailable,
                 _ => RolloverReason::AccountUnavailable,
             });
-            a.rollover(from, account, reason, attempts + 1);
+            a.rollover(from, &lease.account, reason, attempts + 1);
         }
         let builder = match request(&mut a, &lease, &token, &attempt_headers, reqwest::Method::POST, "/responses").await {
             Ok(builder) => builder.header("accept", "text/event-stream").json(source),
@@ -1992,7 +2053,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     }
     let mut obs = Observer {
         streaming: stream,
-        capture_completed: step.checkpoint_input.is_some(),
+        capture_completed: step.checkpoint_ids.is_some(),
         ..Observer::default()
     };
     if !stream {
@@ -2003,7 +2064,9 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     a.phase("streaming");
                     let observed = obs.push(&b, &a.ctx, &lease.account.id);
                     a.observe_events(&obs);
-                    if let Some(snapshot) = obs.quota.take() { business_quota::save(&a, &lease, snapshot).await; }
+                    if !obs.terminal || obs.failed {
+                        if let Some(snapshot) = obs.quota.take() { business_quota::save(&a, &lease, snapshot).await; }
+                    }
                     if obs.validated_sse { a.diagnostic.detected_response_type = Some(ResponseType::Sse); }
                     a.response_model = obs.response_model.clone();
                     if let Err(e) = observed {
@@ -2034,12 +2097,11 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             let (code, advice) = observe_failure(&mut a, &obs).await;
             return a.error(StatusCode::BAD_GATEWAY, code, advice);
         }
-        if let Some(response) = obs.completed {
-            if let Err(e) = step.complete(&mut a, &lease.account.id, Some(&response)) {
+        if obs.completed.is_some() {
+            if let Err(e) = step.complete(&mut a, &lease, &mut obs).await {
                 return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
             }
-            a.success();
-            return Json(response).into_response();
+            return Json(obs.completed.take().unwrap()).into_response();
         }
         return a.error(
             StatusCode::BAD_GATEWAY,
@@ -2065,8 +2127,10 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                     a.phase("streaming");
                     let observed=obs.push(&b,&a.ctx,&account);
                     a.observe_events(&obs);
-                    if let (Some(snapshot), Some(current)) = (obs.quota.take(), lease.as_ref()) {
-                        business_quota::save(&a, current, snapshot).await;
+                    if !obs.terminal || obs.failed {
+                        if let (Some(snapshot), Some(current)) = (obs.quota.take(), lease.as_ref()) {
+                            business_quota::save(&a, current, snapshot).await;
+                        }
                     }
                     if obs.validated_sse { a.diagnostic.detected_response_type=Some(ResponseType::Sse); }
                     a.response_model=obs.response_model.clone();
@@ -2086,14 +2150,13 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                             a.status = code.into();
                             a.advice = advice.into();
                         } else {
-                            if let Err(e) = step.complete(&mut a, &account, obs.completed.as_ref()) {
+                            if let Err(e) = step.complete(&mut a, lease.as_ref().unwrap(), &mut obs).await {
                                 a.status = "continuity_unavailable".into();
                                 a.advice = e;
                                 a.diagnostic.failure_stage = Some(FailureStage::Unknown);
                                 yield Err(std::io::Error::other("codex_pool: task account could not be committed"));
                                 break;
                             }
-                            a.success();
                         }
                         step._guard.take();
                         // The upstream operation has ended. Do not keep its account
@@ -2104,7 +2167,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                         yield Ok::<Bytes,std::io::Error>(b);
                         break;
                     }
-                    if !completion_tail.hold(&b, obs.output_item_done) {
+                    if !completion_tail.hold(&b, obs.tool_item_done || awaiting_agent && obs.output_item_done) {
                         if let Some(bytes) = completion_tail.flush() { yield Ok(bytes); }
                         yield Ok::<Bytes,std::io::Error>(b);
                     }

@@ -121,19 +121,28 @@ struct Seen {
 #[tokio::test]
 #[ignore = "Actual desktop engine with temporary HOME and a loopback collaboration fixture"]
 async fn actual_native_collaboration_delivers_child_message_to_original_subscription() {
+    collaboration_scenario(false).await;
+}
+
+#[tokio::test]
+#[ignore = "Actual engine in temporary home, mock parent and child responses on loopback"]
+async fn actual_native_prefix_free_message_keeps_child_and_parent_on_original_owner() {
+    collaboration_scenario(true).await;
+}
+
+async fn collaboration_scenario(prefix_free: bool) {
     let engine = std::env::var("FUSION_NATIVE_ENGINE").expect("verified native engine path");
     let (_database, accounts) = fixture();
     add(&accounts, "a"); add(&accounts, "b");
     let seen = Arc::new(StdMutex::new(Vec::<(String, bool, bool)>::new()));
     let captured = seen.clone();
-    let envelope = "gAAAA_PUBLIC_NATIVE_COLLABORATION_FIXTURE==";
+    let envelope = if prefix_free { "Public task for child" } else { "gAAAA_PUBLIC_NATIVE_COLLABORATION_FIXTURE==" };
     let (upstream, server) = super::tests::serve(Router::new()
         .route("/models", get(|| async { Json(json!({"models":[]})) }))
         .route("/responses", post(
         move |headers: HeaderMap, Json(body): Json<Value>| {
             let captured = captured.clone();
             async move {
-                assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
                 let meta: Value = serde_json::from_str(headers["x-codex-turn-metadata"].to_str().unwrap()).unwrap();
                 let thread = meta["thread_id"].as_str().unwrap().to_owned();
                 let received = body["input"].as_array().unwrap().iter().filter(|i| i["type"] == "agent_message")
@@ -149,10 +158,11 @@ async fn actual_native_collaboration_delivers_child_message_to_original_subscrip
                     seen.push((thread, received, feedback));
                     (first, child, prior, seen.len())
                 };
+                assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
                 let output = if first {
                     json!({"type":"function_call","id":"fc_fixture","call_id":"fixture_spawn","namespace":"collaboration",
                         "name":"spawn_agent","arguments":json!({"task_name":"survey","fork_turns":"none","message":envelope}).to_string(),
-                        "encrypted_content":"PUBLIC_OUTER","status":"completed"})
+                        "encrypted_content":if prefix_free { Value::Null } else { json!("PUBLIC_OUTER") },"status":"completed"})
                 } else {
                     json!({"type":"message","role":"assistant","phase":if !child && parent_steps==1 {"commentary"} else {"final_answer"},"status":"completed",
                         "id":format!("fixture_message_{sequence}"),
@@ -191,13 +201,15 @@ async fn actual_native_collaboration_delivers_child_message_to_original_subscrip
         "approvalPolicy":"never","sandbox":"read-only"})).await["thread"]["id"].as_str().unwrap().to_owned();
     let turn = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Public collaboration fixture."}]})).await;
     let result = native.turn_result(&thread, turn["turn"]["id"].as_str().unwrap()).await;
-    let statuses: Vec<_> = accounts.store.logs().unwrap().into_iter().map(|log| log.status).collect();
+    let statuses: Vec<_> = accounts.store.logs().unwrap().into_iter().map(|log|
+        (log.status, log.diagnostic.map(|d| (d.routing, d.continuity)))).collect();
     assert_eq!(result["status"], "completed", "gateway statuses {statuses:?}");
     let calls = seen.lock().unwrap().clone();
-    assert_eq!(calls.iter().filter(|(id, ..)| id != &thread).count(), 1);
+    assert_eq!(calls.iter().filter(|(id, ..)| id != &thread).count(), 1, "gateway statuses {statuses:?}");
     assert!(calls.iter().any(|(id, received, _)| id != &thread && *received));
     assert_eq!(calls.iter().filter(|(id, _, feedback)| id == &thread && *feedback).count(), 1);
-    assert!(!statuses.iter().any(|status| status == "continuity_unavailable"));
+    assert!(!statuses.iter().any(|(status, _)| status == "continuity_unavailable"));
+    assert_eq!(accounts.store.binding(&binding_key("thread", &thread)).unwrap().as_deref(), Some("a"));
     native.close().await; gateway.abort(); server.abort(); auxiliary.abort();
 }
 fn fixture_response(n: usize, summary: bool) -> String {
@@ -233,12 +245,15 @@ enum RolloverScenario {
     QuotaRefusal,
     LowReserve,
     ToolQuotaRefusal,
+    ToolWithEnvelope,
+    Search,
 }
 
 async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
     let local_compaction = scenario == RolloverScenario::ExhaustedAfterCompaction;
     let quota_refusal = scenario == RolloverScenario::QuotaRefusal;
-    let tool_refusal = scenario == RolloverScenario::ToolQuotaRefusal;
+    let with_envelope = scenario == RolloverScenario::ToolWithEnvelope;
+    let tool_refusal = scenario == RolloverScenario::ToolQuotaRefusal || with_envelope;
     let (_database, accounts) = fixture();
     add(&accounts, "a"); add(&accounts, "b");
     accounts.vault.set("gateway-key", "fusion-public-fixture-key").unwrap();
@@ -276,10 +291,51 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
                         && item["output"] == "PUBLIC COMPLETED EXTERNAL TOOL RESULT"),
                     old_standalone_id: body["input"].as_array().unwrap().iter().any(|item| item["id"] == "fixture-standalone-output-a"),
                 });
+                if scenario == RolloverScenario::Search {
+                    let mime = [("content-type","text/event-stream")];
+                    let items = body["input"].as_array().unwrap();
+                    if n == 0 {
+                        return (mime, fixture_events(n, vec![json!({
+                            "type":"tool_search_call","id":"search-from-a","call_id":"discover",
+                            "execution":"client","status":"completed","arguments":{"query":"fusion_fixture_append"}
+                        })])).into_response();
+                    }
+                    let found = items.iter().any(|i| i["type"] == "tool_search_output" &&
+                        i["call_id"] == "discover" && i["status"] == "completed" && i["execution"] == "client"
+                        && i["tools"].as_array().is_some_and(|tools| tools.iter().any(|t|
+                            t["name"] == "fusion_fixture_append" || t["name"] == "fixture_catalog" &&
+                            t["tools"].as_array().is_some_and(|sub| sub.iter().any(|s| s["name"] == "fusion_fixture_append")))));
+                    assert!(found, "native search must produce a complete paired output");
+                    if n == 1 {
+                        assert_eq!(headers["chatgpt-account-id"], "chatgpt-a");
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{
+                            "type":"usage_limit_reached","resets_at":crate::now()+3600
+                        }}))).into_response();
+                    }
+                    assert_eq!(headers["chatgpt-account-id"], "chatgpt-b");
+                    assert!(items.iter().any(|i| i["type"] == "tool_search_call" &&
+                        i["call_id"] == "discover" && i["arguments"]["query"] == "fusion_fixture_append"
+                        && i["id"].is_null()));
+                    let mut output = vec![];
+                    if n == 2 {
+                        output.push(json!({"type":"web_search_call","id":"hosted-by-b","status":"completed",
+                            "action":{"type":"search","query":"public fixture"}}));
+                    } else {
+                        assert!(items.iter().any(|i| i["type"] == "web_search_call"));
+                    }
+                    output.push(json!({"type":"message","role":"assistant","status":"completed","phase":"final_answer",
+                        "content":[{"type":"output_text","text":"Public search finished.","annotations":[]}]}));
+                    return (mime, fixture_events(n, output)).into_response();
+                }
                 if tool_refusal {
                     let tool_outputs = body["input"].as_array().unwrap().iter()
                         .filter(|item| item["type"] == "function_call_output" &&
                             item["call_id"].as_str().is_some_and(|id| id.starts_with("fixture-stage-"))).count();
+                    if with_envelope && headers["chatgpt-account-id"] == "chatgpt-b" {
+                        assert!(!body.to_string().contains("FIXTURE_A_OUTER"));
+                        assert!(body["input"].as_array().unwrap().iter().any(|i| i["type"] == "function_call"
+                            && i["call_id"] == "fixture-stage-1" && i["arguments"] == r#"{"stage":1}"#));
+                    }
                     if tool_outputs == 30 && headers["chatgpt-account-id"] == "chatgpt-a" {
                         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":{
                             "type":"usage_limit_reached", "resets_at":crate::now()+3600
@@ -287,14 +343,25 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
                     }
                     if tool_outputs < 32 {
                         let stage = tool_outputs + 1;
-                        let items = vec![
+                        let mut items = vec![
                             json!({"type":"reasoning","id":format!("fixture-reasoning-{stage}"),"summary":[],
                                 "encrypted_content":format!("FIXTURE_REASONING_{}_{stage}", headers["chatgpt-account-id"].to_str().unwrap())}),
                             json!({"type":"function_call","id":format!("fixture-tool-{stage}"),
                                 "call_id":format!("fixture-stage-{stage}"),"name":"fusion_fixture_append",
                                 "arguments":json!({"stage":stage}).to_string(),"status":"completed"}),
                         ];
-                        return ([("content-type","text/event-stream")], fixture_events(n, items)).into_response();
+                        if with_envelope && stage <= 30 {
+                            items[1]["encrypted_content"] = json!(format!("FIXTURE_A_OUTER_{stage}"));
+                        }
+                        let mut wire = fixture_events(n, items);
+                        if with_envelope && stage == 30 {
+                            // Some streams put the complete calls in output_item.done only.
+                            wire.truncate(wire.find("event: response.completed").unwrap());
+                            wire.push_str(&format!("event: response.completed\ndata: {}\n\n", json!({
+                                "type":"response.completed","response":{"id":format!("fixture-response-{n}"),"status":"completed","output":[]}
+                            })));
+                        }
+                        return ([("content-type","text/event-stream")], wire).into_response();
                     }
                     assert_eq!(headers["chatgpt-account-id"], "chatgpt-b");
                     assert!(!body.to_string().contains("FIXTURE_REASONING_chatgpt-a_"));
@@ -375,7 +442,12 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
     assert_eq!(rates["rateLimits"]["primary"]["usedPercent"], 100, "personal fixture is exhausted while pool subscriptions remain independent");
     let mut params = json!({"cwd":root.path(),"model":"gpt-6.1-sol","approvalPolicy":"never","sandbox":"read-only"});
     let effects = root.path().join("fixture-effects.txt");
-    if tool_refusal {
+    if scenario == RolloverScenario::Search {
+        params["dynamicTools"] = json!([{"type":"namespace","name":"fixture_catalog","description":"Public catalog",
+            "tools":[{"type":"function","name":"fusion_fixture_append",
+                "description":"Public search target. Never invoke.","deferLoading":true,
+                "inputSchema":{"type":"object","properties":{"stage":{"type":"integer"}},"required":["stage"]}}]}]);
+    } else if tool_refusal {
         params["dynamicTools"] = json!([{"type":"function","name":"fusion_fixture_append",
             "description":"Append a public fixture stage to the temporary file.",
             "inputSchema":{"type":"object","properties":{"stage":{"type":"integer"}},"required":["stage"]}}]);
@@ -385,6 +457,32 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
     let thread = created["thread"]["id"].as_str().unwrap().to_owned();
     let first_turn = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Public fixture first turn. Reply only."}]})).await;
     native.completed(&thread, first_turn["turn"]["id"].as_str().unwrap(), "first A", Some(&inbound)).await;
+    if scenario == RolloverScenario::Search {
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(accounts.store.binding(&binding_key("thread", &thread)).unwrap().as_deref(), Some("b"));
+        // Make A attractive again. The hosted search from B must still pin B.
+        for (id, used) in [("a", 15), ("b", 97)] {
+            let mut account = accounts.store.account(id).unwrap();
+            account.cooldown_until = 0;
+            account.quota = Some(json!({"updatedAt":crate::now(),"rateLimit":{"allowed":true,
+                "primary_window":{"used_percent":used,"reset_at":crate::now()+3600}}}));
+            accounts.store.save_account(&account).unwrap();
+        }
+        let next = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Continue search fixture."}]})).await;
+        native.completed(&thread, next["turn"]["id"].as_str().unwrap(), "hosted search on B", Some(&inbound)).await;
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|r| r.thread == thread));
+        let logs = accounts.store.logs().unwrap();
+        assert!(logs.iter().filter_map(|l| l.diagnostic.as_ref()).any(|d| d.rollover.as_ref().is_some_and(|r| r.completed)
+            && d.continuity.as_ref().is_some_and(|e| e.tools_paired == Some(true) && e.checkpoint == Some(CheckpointStatus::Matched))));
+        assert!(logs.iter().filter_map(|l| l.diagnostic.as_ref()?.continuity.as_ref()).any(|e| e.blocker == Some(HistoryBlocker::RemoteSearch)));
+        assert_eq!(std::fs::read(root.path().join("auth.json")).unwrap(), login);
+        native.close().await;
+        gateway.stop().await;
+        proxy_task.abort(); up.abort(); auxiliary_task.abort();
+        return;
+    }
     if tool_refusal {
         let effects: Vec<_> = std::fs::read_to_string(effects).unwrap().lines()
             .map(|line| line.parse::<u64>().unwrap()).collect();
@@ -393,6 +491,17 @@ async fn native_rollover_scenario(engine: &Path, scenario: RolloverScenario) {
         assert_eq!(requests.len(), 34);
         assert!(requests[..31].iter().all(|request| request.account == "chatgpt-a" && request.thread == thread));
         assert!(requests[31..].iter().all(|request| request.account == "chatgpt-b" && request.thread == thread));
+        if with_envelope {
+            let logs = accounts.store.logs().unwrap();
+            let transfer = logs.iter().filter_map(|l| l.diagnostic.as_ref())
+                .find(|d| d.rollover.as_ref().is_some_and(|r| r.completed)).unwrap();
+            let evidence = transfer.continuity.as_ref().unwrap();
+            assert_eq!(evidence.verified_items, 30);
+            assert_eq!(evidence.tools_paired, Some(true));
+            assert_eq!(evidence.checkpoint, Some(CheckpointStatus::Matched));
+            let stored = serde_json::to_string(&logs).unwrap();
+            assert!(!stored.contains("FIXTURE_A_OUTER") && !stored.contains("fusion_fixture_append"));
+        }
         assert_eq!(accounts.store.binding(&binding_key("thread", &thread)).unwrap().as_deref(), Some("b"));
         assert_eq!(std::fs::read(root.path().join("auth.json")).unwrap(), login);
         native.close().await;
@@ -503,4 +612,96 @@ async fn actual_native_same_thread_rolls_from_exhausted_a_to_b_without_foreign_r
 async fn actual_native_tool_task_continues_in_same_turn_after_quota_refusal() {
     let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("verified desktop engine");
     native_rollover_scenario(Path::new(&engine), RolloverScenario::ToolQuotaRefusal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Verified desktop engine, temporary stage file and local public fixtures only"]
+async fn actual_native_verified_tool_history_continues_without_outer_envelopes() {
+    let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("verified desktop engine");
+    native_rollover_scenario(Path::new(&engine), RolloverScenario::ToolWithEnvelope).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Verified engine with a local tool catalog and simulated hosted search on loopback only"]
+async fn actual_native_search_carries_client_results_and_pins_hosted_search() {
+    let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("verified desktop engine");
+    native_rollover_scenario(Path::new(&engine), RolloverScenario::Search).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Temporary HOME, public text and stalled loopback SSE; never interrupts a real client"]
+async fn actual_native_interrupt_preserves_unknown_step_and_allows_next_user_turn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let engine = std::env::var_os("FUSION_NATIVE_ENGINE").expect("verified desktop engine");
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a"); add(&accounts, "b");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let (upstream, server) = super::tests::serve(Router::new()
+        .route("/models", get(|| async { Json(json!({"models":[]})) }))
+        .route("/responses", post(move |h: HeaderMap| {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(h["chatgpt-account-id"], "chatgpt-a");
+                let mime = [("content-type","text/event-stream")];
+                if n != 0 { return (mime, fixture_response(n, false)).into_response(); }
+                let stream = async_stream::stream! {
+                    let events = [
+                        json!({"type":"response.created","response":{"id":"interrupted","status":"in_progress"}}),
+                        json!({"type":"response.output_item.added","output_index":0,"item":{
+                            "type":"message","id":"partial","role":"assistant","phase":"commentary","content":[]}}),
+                        json!({"type":"response.output_text.delta","output_index":0,"item_id":"partial",
+                            "content_index":0,"delta":"Public fixture started."}),
+                    ];
+                    for event in events {
+                        yield Ok::<_,std::io::Error>(Bytes::from(format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap())));
+                    }
+                    std::future::pending::<()>().await;
+                };
+                (mime, Body::from_stream(stream)).into_response()
+            }
+        }))).await;
+    let mut c = super::tests::ctx(accounts.clone(), upstream);
+    c.scheduler.select_account(Some("a".into())).unwrap();
+    c.key = "fusion-public-fixture-key".into();
+    let (base, gateway) = super::tests::serve(router(c.clone())).await;
+    let (aux, auxiliary) = super::tests::serve(Router::new().fallback(|| async { Json(json!({})) })).await;
+    let root = tempfile::tempdir().unwrap();
+    crate::compatibility::probe::configure(root.path(), base.trim_start_matches("http://").parse().unwrap()).unwrap();
+    let path = root.path().join("config.toml");
+    let mut config: toml_edit::DocumentMut = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    config["chatgpt_base_url"] = toml_edit::value(&aux);
+    std::fs::write(path, config.to_string()).unwrap();
+    let mut native = Native::start(Path::new(&engine), root.path()).await;
+    let thread = native.call("thread/start", json!({"cwd":root.path(),"model":"gpt-6.1-sol",
+        "approvalPolicy":"never","sandbox":"read-only"})).await["thread"]["id"].as_str().unwrap().to_owned();
+    let first = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Public interrupt fixture."}]})).await;
+    let turn = first["turn"]["id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = native.next().await;
+            if event["method"] == "item/agentMessage/delta" && event["params"]["turnId"] == turn { break; }
+        }
+    }).await.expect("the native client must receive partial output before interrupting");
+    native.call("turn/interrupt",json!({"threadId":thread,"turnId":turn})).await;
+    assert_eq!(native.turn_result(&thread,turn).await["status"], "interrupted");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while c.requests.snapshot().iter().any(|r| r.operation == "responses") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("cancelled stream should release the lease");
+    let changed = accounts.local_http.post(format!("{base}/v1/responses")).bearer_auth(&c.key)
+        .header("x-codex-turn-metadata", json!({"thread_id":thread,"turn_id":turn}).to_string())
+        .json(&json!({"input":[{"role":"user","content":"changed request for same step"}]}))
+        .send().await.unwrap();
+    assert_eq!(changed.status(), StatusCode::CONFLICT);
+    changed.bytes().await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst),1);
+    let logs = accounts.store.logs().unwrap();
+    let prior = logs.iter().find_map(|l| l.diagnostic.as_ref()?.continuity.as_ref()?.prior.as_ref()).unwrap();
+    assert!(prior.output_observed && prior.cancelled && !prior.terminal_received);
+    let next = native.call("turn/start", json!({"threadId":thread,"input":[{"type":"text","text":"Checked, continue fixture."}]})).await;
+    native.completed(&thread, next["turn"]["id"].as_str().unwrap(), "after cancellation", None).await;
+    assert_eq!(hits.load(Ordering::SeqCst),2);
+    native.close().await; server.abort(); gateway.abort(); auxiliary.abort();
 }

@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.36 · Windows 10 / 11 x64**
+**当前版本：1.0.37 · Windows 10 / 11 x64**
 
-[下载 v1.0.36 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.36/Fusion_1.0.36_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.36) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.37 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.37/Fusion_1.0.37_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.37) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.37 同一聊天接力
+
+已完成的工具记录若同时有可读参数和外层加密字段，Fusion 会先核对原聊天的完成记录、参数和工具结果。可安全接力时，备用账号只处理下一步。在「请求日志 → 诊断详情」可查看接力限制、检查点和备用账号当时的余量。取消后遇到 409，可按关联请求核对原操作，再从原聊天发新消息继续。
+
+Windows x64 继续提供轻量安装包。旧版没有登记的加密记录、加密协作消息和账号专属引用不会强行换号。[验收步骤](docs/ACCEPTANCE.md) · [维护记录](docs/MAINTENANCE.md)
 
 ## v1.0.36 轻量安装与 Codex 额度修复
 

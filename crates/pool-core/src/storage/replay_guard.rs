@@ -21,6 +21,8 @@ struct Entry {
     version: u32,
     claimed_at: i64,
     owner_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
 }
 
 impl Store {
@@ -32,6 +34,40 @@ impl Store {
     }
 
     fn claim_native_replay_at(&self, digest: &str, legacy: &[String], at: i64, capacity: usize) -> Result<NativeReplayClaim> {
+        self.claim_at(digest, legacy, at, capacity, None)
+    }
+
+    pub(crate) fn claim_step(&self, digest: &str, request: &str) -> Result<NativeReplayClaim> {
+        let id = uuid::Uuid::parse_str(request).map_err(|_| "本机请求编号无效")?;
+        self.claim_at(digest, &[], crate::now(), MAX_ENTRIES, Some(id.to_string()))
+    }
+
+    /// Only correlate an existing claim with its exact local log. Never infer
+    /// a previous step from adjacent timestamps, or modify a held reservation.
+    pub(crate) fn prior_step(&self, digest: &str, chat: &str) -> Option<crate::diagnostics::PriorStep> {
+        let db = self.db.lock().ok()?;
+        let raw: String = db.query_row("SELECT value FROM kv WHERE key=?1",
+            [format!("{ENTRY_PREFIX}{digest}")], |r| r.get(0)).ok()?;
+        let entry: Entry = serde_json::from_str(&raw).ok()?;
+        if entry.version != 1 { return None; }
+        let request_id = uuid::Uuid::parse_str(&entry.request_id?).ok()?.to_string();
+        let raw: String = db.query_row("SELECT body FROM logs WHERE id=?1",
+            [&request_id], |r| r.get(0)).ok()?;
+        let log: crate::RequestLog = serde_json::from_str(&raw).ok()?;
+        if log.id != request_id || log.operation != "responses" || log.conversation_key.as_deref() != Some(chat) {
+            return None;
+        }
+        let execution = log.diagnostic?.execution?;
+        let transport = execution.transport?;
+        Some(crate::diagnostics::PriorStep {
+            request_id, cancelled: log.status == "cancelled",
+            tool_observed: transport.tool_call_observed,
+            output_observed: transport.output_event_observed,
+            terminal_received: execution.terminal_received,
+        })
+    }
+
+    fn claim_at(&self, digest: &str, legacy: &[String], at: i64, capacity: usize, request_id: Option<String>) -> Result<NativeReplayClaim> {
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
             return Err("请求防重放标识无效，未发送请求".into());
         }
@@ -75,7 +111,7 @@ impl Store {
             return Err("请求防重放记录已满，未发送请求；为保留未确认执行记录，不能自动清除近期记录".into());
         }
         let owner = format!("{:x}", Sha256::digest(uuid::Uuid::new_v4().as_bytes()));
-        let entry = Entry { version: 1, claimed_at: at, owner_hash: owner.clone() };
+        let entry = Entry { version: 1, claimed_at: at, owner_hash: owner.clone(), request_id };
         tx.execute("INSERT INTO kv VALUES(?1,?2)", params![key, serde_json::to_string(&entry).map_err(|_| "编码请求防重放状态失败")?])
             .map_err(|_| "保存请求防重放状态失败")?;
         tx.commit().map_err(|_| "保存请求防重放状态失败")?;
