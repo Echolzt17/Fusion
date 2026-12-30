@@ -1,11 +1,11 @@
 {
-  "version": "1.0.38",
-  "notes": "# Fusion 1.0.38\n\n## 本次重点\n\n- 「连接与设置 → 代理与节点」分别显示基础测速和最近 Codex 请求。收到响应头、首字节及完整终态的情况可在「请求日志 → 诊断详情」核对。\n- 内置代理自动模式下，同一节点在 5 分钟内连续出现 3 次业务传输故障时，后续请求优先使用同一订阅中通过复核的备用节点。固定节点按原选择工作，进行中的请求保留原出口。\n- 修复备用节点重复测速、冷却后无法复核、批量检测失去优先顺序。测速进度按当前批次计算，停止测速后业务和后台复核继续运行。订阅导入会提示所需代理，失败时保留原订阅。\n- 挂件显示有空闲并发且余量有效的账号汇总、空闲备用数和最近请求的接力限制。请求日志可提示所选对话绑定已过期或原账号已移除。\n\n## 注意事项\n\n轻量安装包适用于 Windows 10 / 11 x64。缺少兼容 WebView2 时由微软引导程序联网安装。真实订阅遇到自然断流后的恢复、Windows 覆盖安装和应用内更新仍待实机验收。\n",
-  "pub_date": "2026-12-30T09:35:09.408Z",
+  "version": "1.0.39",
+  "notes": "# Fusion 1.0.39\n\n## 本次重点\n\n- 修复 Codex 已启动图片工具、对话完成事件稍晚到达时，Fusion 直接返回“同一轮次已有请求正在派发”的问题。\n- 同轮图片依次处理，等待时可取消。上一步未确认完成或账号和引用无法核对时不发送，不自动重发。\n- 修复同一额度周期的重置时间相差几秒就丢弃新读数的问题。启动时复查已过期的额度。账号卡和挂件显示实际额度采样时间。\n- 图片请求返回明确的 Codex 订阅额度时同步更新。未提供订阅额度时，继续按原有周期查询，也可手动刷新。\n\n## 注意事项\n\n手动安装前请先保存工作，正常关闭账号池并从托盘退出 Fusion。安装完成后手动启动账号池。轻量安装包适用于 Windows 10 / 11 x64，缺少兼容 WebView2 时由微软引导程序联网安装。\n\n新版已通过隔离环境的图片与额度测试。安装后的真实订阅、覆盖安装和应用内更新仍待实机验收。\n",
+  "pub_date": "2026-12-30T11:43:43.787Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.38/Fusion_1.0.38_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWYzdEZSQTU4WGliM2Q0UVlRL2IwZFlZakJzR2JWUTBTdGNNR3NUcWsrSko1T3prUnpFemwvRC85QmRCWG5ZTDNuVDNwMURtdmhLOUtsUDBHUXlpVmdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjIzMjAwCWZpbGU6RnVzaW9uXzEuMC4zOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM4CmQ4WkpTVURpNHUySTZDeVVZK3pDSWx0UnRUT0kxaTRvQ21LeDFQZ1BJQUE0U1JqdThORDgrUFV1Skh2bnJpQWN4VnpoVWxjbHRTZCtNWGl1YTlXRUJRPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.39/Fusion_1.0.39_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWFldmpGTTlqdlVvRmRSU1VYbEJ4UzdLMWtWZUpQR3NLYjNHMUV1aG51R204TzNiVEF0c2hSenVpUEhCUFZ3VDFONGlyWTJVV25iWGFRdmZDNW9mSkFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjMwOTM0CWZpbGU6RnVzaW9uXzEuMC4zOV94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM5CkhHc2RMYVBrUW1YSnJ1R1lKd0R0NTl6NksvRzlxOC9kMFJURDJxWVB0QWVQaU8zQ2NTY2pJbzdlclVtNXFWaE9zWHk0MndQZW5KNTdQcnZ4VTRUaUJnPT0K"
     }
   }
 }
