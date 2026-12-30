@@ -179,6 +179,8 @@ pub struct RequestDiagnostic {
     pub recurring_transport_failure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::scheduler::SelectionReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_decision: Option<crate::scheduler::QuotaDecision>,
     /// Closed local routing category only. Never stores input, identifiers or
     /// encrypted material, and is not part of the remote report wire format.
     #[serde(default, skip_serializing_if = "Option::is_none")]

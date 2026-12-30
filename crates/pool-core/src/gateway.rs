@@ -229,17 +229,22 @@ impl Gateway {
         Err(format!("模型目录检查失败（HTTP {status}，请求编号 {id}）：{message}；未修改接入"))
     }
 }
+const MIB: usize = 1024 * 1024;
+const STANDARD_BODY_LIMIT: usize = 256 * MIB;
+const CONTEXT_BODY_LIMIT: usize = 512 * MIB;
+const IMAGE_GENERATION_BODY_LIMIT: usize = 32 * MIB;
+
 fn router(ctx: Context) -> Router {
     Router::new()
         .route("/v1/models", get(models))
-        .route("/v1/responses", post(responses).get(|| async { StatusCode::UPGRADE_REQUIRED }))
-        .route("/v1/responses/compact", post(compact))
+        .route("/v1/responses", post(responses).get(|| async { StatusCode::UPGRADE_REQUIRED })
+            .layer(DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)))
+        .route("/v1/responses/compact", post(compact).layer(DefaultBodyLimit::max(CONTEXT_BODY_LIMIT)))
         .route(
             "/v1/images/generations",
-            post(images::generate).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            post(images::generate).layer(DefaultBodyLimit::max(IMAGE_GENERATION_BODY_LIMIT)),
         )
-        .route("/v1/images/edits", post(images::edit))
-        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .route("/v1/images/edits", post(images::edit).layer(DefaultBodyLimit::max(STANDARD_BODY_LIMIT)))
         .route_layer(middleware::from_fn_with_state(
             ctx.clone(),
             authorize_before_body,
@@ -496,6 +501,7 @@ struct Audit {
     account: Option<String>,
     conversation_key: Option<String>,
     started_at: i64,
+    quota_dispatched_at_ms: i64,
     requested_model: Option<String>,
     response_model: Option<String>,
     operation: String,
@@ -519,6 +525,7 @@ impl Audit {
         let diagnostic = RequestDiagnostic {
             recurring_transport_failure: false,
             selection: None,
+            quota_decision: None,
             routing: None,
             rollover: None,
             details: None,
@@ -539,6 +546,7 @@ impl Audit {
             id: uuid::Uuid::new_v4().to_string(),
             account: None,
             conversation_key: None,
+            quota_dispatched_at_ms: 0,
             started_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64,
             requested_model: None,
             response_model: None,
@@ -611,7 +619,6 @@ impl Audit {
     }
     fn error(&mut self, status: StatusCode, code: &str, msg: &str) -> Response {
         if let Some(x) = self.diagnostic.execution.as_mut() { x.local_http_status = Some(status.as_u16()); }
-        if let Some(request) = &self.tracking { request.finish_upload(); }
         self.status = code.into();
         self.advice = msg.into();
         if self.diagnostic.failure_stage.is_none() {
@@ -664,7 +671,9 @@ impl Audit {
     fn received(&mut self, response: &reqwest::Response) {
         if let Some(x) = self.diagnostic.execution.as_mut() { x.headers_received = true; }
         self.read_at = Some(Instant::now());
-        if let Some(request) = &self.tracking { request.finish_upload(); }
+        if self.operation != "responses" {
+            if let Some(request) = &self.tracking { request.finish_upload(); }
+        }
         self.phase("reading");
         self.diagnostic.upstream_status = Some(response.status().as_u16());
         self.diagnostic.response_type = Some(response_type(response));
@@ -907,7 +916,8 @@ impl Audit {
         let accounts = self.ctx.accounts.store.accounts().unwrap_or_default();
         let now = crate::now();
         let recovery = accounts.iter().filter(|account|
-            account.state == "ready" && (!bound || self.account.as_deref().is_none_or(|id| id == account.id)))
+            account.state == "ready"
+                && (!bound || self.account.as_deref() == Some(account.id.as_str())))
             .filter_map(|account| crate::scheduler::quota_recovery(account, now)).min();
         match recovery.and_then(chrono::DateTime::from_timestamp_secs) {
             Some(time) => format!("{advice}。预计最早恢复时间 {}", time.with_timezone(&chrono::Local).format("%m/%d %H:%M:%S")),
@@ -1013,7 +1023,7 @@ async fn prepare_routed(
                     a.diagnostic.failure_stage = Some(FailureStage::Queue);
                     if let Some(pin) = pin.as_deref() { a.account = Some(pin.to_owned()); }
                     let advice = if a.operation == "responses" {
-                        a.account_blocked_advice(&error, error.starts_with("原会话账号不可用"))
+                        a.account_blocked_advice(&error, pin.is_some() && routing.is_none())
                     } else { unavailable_advice(a, &error) };
                     // A pinned continuation needs an explicit recovery action.
                     // Reporting 503 makes native clients retry the same blocked
@@ -1028,6 +1038,9 @@ async fn prepare_routed(
         };
         a.account = Some(lease.account.id.clone());
         a.diagnostic.selection = Some(lease.selection);
+        if a.operation == "responses" && a.diagnostic.quota_decision.is_none() {
+            a.diagnostic.quota_decision = lease.quota_decision;
+        }
         if let Some(request) = &a.tracking {
             request.identify(a.account.as_deref(), a.conversation_key.as_deref());
         }
@@ -1145,60 +1158,111 @@ fn response_route(a: &mut Audit, h: &HeaderMap, v: &Value) -> Result<Option<Chat
 
 struct RejectionDetails {
     delay: i64,
+    quota_retry_floor: Option<i64>,
     confirmed_auth: bool,
-    execution_observed: bool,
+    execution_uncertain: bool,
+}
+
+// Keep explicit backoff separate from the subscription reset, including
+// a date-form Retry-After. Unknown values disable early cooldown recovery.
+fn retry_after(headers: &HeaderMap) -> (Option<i64>, bool) {
+    let mut floor = None;
+    let mut known = true;
+    for value in headers.get_all("retry-after") {
+        let seconds = value.to_str().ok().and_then(|v| {
+            v.parse::<i64>().ok().filter(|n| *n >= 0).or_else(|| {
+                chrono::DateTime::parse_from_rfc2822(v).ok()
+                    .map(|date| date.timestamp().saturating_sub(crate::now()).max(0))
+            })
+        });
+        known &= seconds.is_some();
+        floor = floor.max(seconds);
+    }
+    (floor, known)
 }
 
 async fn rejection_details(response: &mut reqwest::Response) -> RejectionDetails {
-    let retry_after = response.headers().get("retry-after")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|&seconds| seconds >= 0);
+    let (retry_after, known_retry_header) = retry_after(response.headers());
+    let codex_limit = response.headers().get_all("x-codex-active-limit").iter()
+        .all(|v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("codex")));
     let mut reset = None;
+    let mut quota_retry_floor = None;
     let mut confirmed_auth = false;
-    let mut execution_observed = false;
-    if matches!(response_type(response), ResponseType::Json | ResponseType::Missing) {
-        const MAX_ERROR_BYTES: usize = 16 * 1024;
-        let parsed = tokio::time::timeout(Duration::from_secs(1), async {
-            let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.ok()? {
-                if body.len() + chunk.len() > MAX_ERROR_BYTES { return None; }
-                body.extend_from_slice(&chunk);
-            }
-            serde_json::from_slice::<Value>(&body).ok()
-        }).await.ok().flatten();
-        if let Some(value) = parsed {
+    // An HTTP status alone does not override a response with tool/output
+    // evidence, an unfinished transfer, or an unreadable structured error.
+    const MAX_ERROR_BYTES: usize = 16 * 1024;
+    let kind = response_type(response);
+    let body = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if body.len() + chunk.len() > MAX_ERROR_BYTES { return None; }
+            body.extend_from_slice(&chunk);
+        }
+        Some(body)
+    }).await.ok().flatten();
+    let mut execution_uncertain = true;
+    if let Some(body) = body {
+        let trimmed = body.trim_ascii();
+        if trimmed.is_empty() {
+            execution_uncertain = false;
+        } else if let Ok(value) = serde_json::from_slice::<Value>(trimmed) {
             let error = &value["error"];
             if response_admission::confirmed_quota(error) {
                 reset = response_admission::reset_delay(error);
             }
-            execution_observed = !value["output"].is_null() || !value["usage"].is_null()
-                || !value["response"].is_null() || !value["delta"].is_null();
-            confirmed_auth = !execution_observed && ["type", "code"].iter().any(|key| matches!(error[*key].as_str(),
+            execution_uncertain = !value.is_object() || [&value, error].into_iter().any(|part| {
+                ["output", "usage", "response", "delta", "item", "tool_calls", "function_call",
+                    "call_id", "arguments", "output_text", "content", "choices", "result"]
+                    .iter().any(|key| !part[*key].is_null())
+                    || part["type"].as_str().is_some_and(|v| v.starts_with("response.") || v.ends_with("_call"))
+            });
+            if !execution_uncertain && codex_limit && reset.is_some() && known_retry_header
+                && (error["type"] == "usage_limit_reached" || error["code"] == "usage_limit_reached")
+                && ["limit_name", "metered_limit_name"].iter().all(|key| {
+                    error[*key].is_null() || error[*key].as_str().is_some_and(|s| s.eq_ignore_ascii_case("codex"))
+                })
+            {
+                quota_retry_floor = Some(retry_after.unwrap_or(0));
+            }
+            confirmed_auth = !execution_uncertain && ["type", "code"].iter().any(|key| matches!(error[*key].as_str(),
                 Some("invalid_api_key" | "invalid_authentication" | "authentication_error" |
                     "token_expired" | "invalid_token" | "token_invalidated")));
+        } else if !matches!(kind, ResponseType::Json | ResponseType::Html) {
+            // A plain status message is a common 429 body. Never treat
+            // structured stream data or a truncated JSON value as one.
+            execution_uncertain = std::str::from_utf8(trimmed).map_or(true, |text| {
+                text.contains(['{', '[', '<', '\n', '\r']) || text.starts_with("data:") || text.starts_with("event:")
+            });
         }
     }
     RejectionDetails {
         delay: retry_after.into_iter().chain(reset).max().unwrap_or(60).clamp(1, 86400 * 7),
+        quota_retry_floor,
         confirmed_auth,
-        execution_observed,
+        execution_uncertain,
     }
 }
 async fn rejected(a: &mut Audit, lease: &Lease, r: reqwest::Response) -> Response {
-    rejected_with_delay(a, lease, r, None).await
+    rejected_with_details(a, lease, r, None).await
 }
-async fn rejected_with_delay(a: &mut Audit, lease: &Lease, mut r: reqwest::Response, delay: Option<i64>) -> Response {
+async fn rejected_with_details(a: &mut Audit, lease: &Lease, mut r: reqwest::Response, rejection: Option<RejectionDetails>) -> Response {
     a.received(&r);
     a.diagnostic.failure_stage = Some(FailureStage::UpstreamRejected);
     let status = r.status();
-    let delay = if let Some(delay) = delay { delay }
-        else if status == StatusCode::TOO_MANY_REQUESTS { rejection_details(&mut r).await.delay }
-        else { 0 };
+    let rejection = match rejection {
+        Some(details) => Some(details),
+        None if status == StatusCode::TOO_MANY_REQUESTS => Some(rejection_details(&mut r).await),
+        None => None,
+    };
+    let delay = rejection.as_ref().map_or(0, |details| details.delay);
+    let uncertain = a.operation == "responses" && status == StatusCode::TOO_MANY_REQUESTS
+        && rejection.as_ref().is_some_and(|d| d.execution_uncertain);
+    let quota_retry_floor = rejection.and_then(|details| details.quota_retry_floor)
+        .filter(|_| a.operation == "responses");
     let _ = a
         .ctx
         .accounts
-        .mark_failure(&lease.account.id, status.as_u16(), delay)
+        .record_failure(&lease.account.id, status.as_u16(), delay, quota_retry_floor)
         .await;
     let (code, msg) = match status.as_u16() {
         401 => (
@@ -1225,13 +1289,15 @@ async fn rejected_with_delay(a: &mut Audit, lease: &Lease, mut r: reqwest::Respo
     use crate::diagnostics::RoutingDecision as Routing;
     let tool_block = matches!(a.diagnostic.routing, Some(Routing::ToolContinuation | Routing::BoundTurn))
         && a.operation == "responses";
-    let local_status = if status == StatusCode::TOO_MANY_REQUESTS && tool_block {
+    let local_status = if status == StatusCode::TOO_MANY_REQUESTS && (tool_block || uncertain) {
         StatusCode::CONFLICT
     } else { status };
     let advice = if status == StatusCode::TOO_MANY_REQUESTS && a.operation == "responses" {
         let bound = tool_block || matches!(a.diagnostic.routing, Some(
             Routing::ServerReference | Routing::EncryptedHistory | Routing::IncompleteTools));
-        let explanation = if bound {
+        let explanation = if uncertain {
+            "限流响应中无法确认执行状态，未自动重放。请先核对原任务进度".to_owned()
+        } else if bound {
             let reason = routing_blocker(a.diagnostic.routing).unwrap_or("当前请求依赖原账号");
             format!("原账号拒绝了当前请求；{reason}。已保留任务进度")
         } else { msg.to_owned() };
@@ -1445,7 +1511,7 @@ impl Observer {
                 .collect::<Vec<_>>()
                 .join("\n");
             if let Ok(mut v) = serde_json::from_str::<Value>(&data) {
-                if let Some(snapshot) = business_quota::Snapshot::from_event(&v) { self.quota = Some(snapshot); }
+                if let Some(snapshot) = business_quota::Snapshot::from_event(&v) { business_quota::Snapshot::collect(&mut self.quota, snapshot); }
                 self.output_event_observed |= matches!(v["type"].as_str(), Some("response.output_text.delta" | "response.output_text.done" | "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" | "response.output_audio.delta"))
                     || v["response"]["output"].as_array().is_some_and(|items| items.iter().any(|item| item["type"]=="message"))
                     || v["item"]["type"]=="message";
@@ -1701,22 +1767,23 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             dispatched: replay.as_mut().map_or(&mut dispatched, |claim| &mut claim.dispatched),
             step_dispatched: step.reservation.as_mut().map(|claim| &mut claim.dispatched),
         };
+        a.quota_dispatched_at_ms = chrono::Utc::now().timestamp_millis();
         let result = a.send(builder, Duration::from_secs(180), pending.dispatched).await;
         let mut r = match result {
             Ok(r) => r,
             Err(e) => return a.network_error(e),
         };
         let status = r.status();
-        let mut delay = None;
+        let mut rejection = None;
         let mut refusal = None;
         if status == StatusCode::TOO_MANY_REQUESTS || (status == StatusCode::UNAUTHORIZED && step.route.is_some()) {
             let details = rejection_details(&mut r).await;
-            delay = Some(details.delay);
-            if status == StatusCode::TOO_MANY_REQUESTS && !details.execution_observed {
+            if status == StatusCode::TOO_MANY_REQUESTS && !details.execution_uncertain {
                 refusal = Some(RolloverReason::QuotaRefusal);
             } else if details.confirmed_auth {
                 refusal = Some(RolloverReason::AuthorizationRefusal);
             }
+            rejection = Some(details);
         }
         if status.is_success() {
             if let Some(snapshot) = business_quota::Snapshot::from_headers(r.headers()) {
@@ -1737,7 +1804,10 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                 response_admission::inspect(body, &a.ctx.cancel).await
             } else { (None, body) };
             if let Some(seconds) = refused {
-                delay = Some(seconds);
+                rejection = Some(RejectionDetails {
+                    delay: seconds.max(retry_after(&headers).0.unwrap_or(0)),
+                    quota_retry_floor: None, confirmed_auth: false, execution_uncertain: false,
+                });
                 refusal = Some(RolloverReason::QuotaRefusal);
             }
             opened = Some((headers, body));
@@ -1756,8 +1826,10 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                 trigger.get_or_insert(reason);
             }
             let rejected_status = if reason == RolloverReason::AuthorizationRefusal { 401 } else { 429 };
+            let delay = rejection.as_ref().map_or(60, |details| details.delay);
             if retry && has_rollover_candidate(&a) {
-                if let Err(e) = a.ctx.accounts.mark_failure(account, rejected_status, delay.unwrap_or(60)).await {
+                let quota_retry_floor = rejection.as_ref().and_then(|details| details.quota_retry_floor);
+                if let Err(e) = a.ctx.accounts.record_failure(account, rejected_status, delay, quota_retry_floor).await {
                     return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
                 }
                 a.route_lease = None;
@@ -1769,14 +1841,14 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                 a.diagnostic.details = Some(fusion_report_protocol::FailureDetails {
                     upstream_failure: Some("rate_limit".into()), ..Default::default()
                 });
-                let _ = a.ctx.accounts.mark_failure(account, 429, delay.unwrap_or(60)).await;
+                let _ = a.ctx.accounts.mark_failure(account, 429, delay).await;
                 return a.error(StatusCode::CONFLICT, "upstream_rate_limited",
                     &a.account_blocked_advice("账号已限流，当前没有可接手的账号", false));
             }
-            return rejected_with_delay(&mut a, &lease, rejected_response.unwrap(), delay).await;
+            return rejected_with_details(&mut a, &lease, rejected_response.unwrap(), rejection).await;
         }
         drop(pending);
-        if let Some(r) = rejected_response { return rejected_with_delay(&mut a, &lease, r, delay).await; }
+        if let Some(r) = rejected_response { return rejected_with_details(&mut a, &lease, r, rejection).await; }
         if step.checkpoint_ids.is_some() {
             let history = if source["previous_response_id"].is_null() { source }
                 else { step.route.as_ref().and_then(|route| route.expanded.as_ref()).unwrap_or(source) };
@@ -1786,6 +1858,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
         break (headers, lease, body);
     };
     drop(v);
+    if let Some(request) = &a.tracking { request.finish_upload(); }
     let turn_state = headers.get("x-codex-turn-state").cloned();
     let response_type = a.diagnostic.response_type.unwrap_or(ResponseType::Missing);
     let labelled_sse = response_type == ResponseType::Sse;

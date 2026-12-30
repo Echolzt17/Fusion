@@ -238,6 +238,7 @@ async fn automatic_new_chats_distribute_work_and_reserve_low_quota_for_bound_tur
     drop(busy);
     quota(&accounts.store, "b", "pro", 50.0, 3.0);
     assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
+    scheduler.set_low_quota_handoff(false).unwrap();
     scheduler.set_policy(SelectionPolicy::QuotaAsc).unwrap();
     quota(&accounts.store, "b", "pro", 50.0, 50.0);
     assert_eq!(scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap().account.id, "a");
@@ -529,4 +530,63 @@ async fn official_denial_blocks_until_reset_without_permanent_quota_ban() {
     a.store.save_account(&blocked).unwrap();
     assert_eq!(s.acquire(Some("a")).await.unwrap().account.id, "a");
     assert_eq!(s.acquire(None).await.unwrap().account.id, "b");
+}
+
+#[tokio::test]
+async fn early_handoff_is_independent_of_sort_order_and_never_moves_a_pin() {
+    let (dir, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    quota(&accounts.store, "b", "pro", 90.0, 90.0);
+    let scheduler = Scheduler::new(accounts.store.clone());
+    for policy in [SelectionPolicy::Auto, SelectionPolicy::QuotaDesc, SelectionPolicy::QuotaAsc,
+        SelectionPolicy::SubscriptionAsc, SelectionPolicy::SubscriptionDesc] {
+        scheduler.set_policy(policy).unwrap();
+        for (left, expected) in [(5.4, "a"), (5.0, "b"), (0.4, "b"), (0.0, "b")] {
+            quota(&accounts.store, "a", "pro", 85.0, left);
+            let lease = scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+            assert_eq!(lease.account.id, expected);
+            let evidence = lease.quota_decision.unwrap();
+            assert_eq!(evidence.policy, policy);
+            assert!(evidence.low_quota_handoff && evidence.backup_available);
+            assert!((evidence.remaining_percent.unwrap() - left).abs() < 1e-6);
+            if left == 0.0 {
+                assert!(scheduler.acquire(Some("a")).await.is_err());
+            } else {
+                assert_eq!(scheduler.acquire(Some("a")).await.unwrap().account.id, "a");
+            }
+        }
+    }
+    scheduler.set_low_quota_handoff(false).unwrap();
+    scheduler.set_policy(SelectionPolicy::QuotaDesc).unwrap();
+    scheduler.save_service_settings(19000, 3).unwrap();
+    let reopened = Scheduler::new(Arc::new(Store::open(&dir.path().join("pool.sqlite")).unwrap()));
+    assert!(!reopened.status().unwrap().low_quota_handoff);
+    for (left, expected) in [(0.4, "a"), (0.0, "b")] {
+        quota(&accounts.store, "a", "pro", 90.0, left);
+        let lease = reopened.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+        assert_eq!(lease.account.id, expected);
+        assert!(!lease.quota_decision.unwrap().low_quota_handoff);
+    }
+}
+
+#[tokio::test]
+async fn old_chat_and_handoff_toggle_do_not_replace_new_chat_preference() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    accounts.store.set("settings",
+        r#"{"port":18765,"concurrency":4,"selectionPolicy":"quota_desc","fixedAccount":null}"#).unwrap();
+    let scheduler = Scheduler::new(accounts.store.clone());
+    assert!(scheduler.status().unwrap().low_quota_handoff);
+    scheduler.select_account(Some("b".into())).unwrap();
+    scheduler.set_low_quota_handoff(false).unwrap();
+    let old = scheduler.acquire_portable_observed(Some("a"), false, |_| {}).await.unwrap();
+    assert_eq!(old.account.id, "a");
+    let status = scheduler.status().unwrap();
+    assert_eq!(status.preferred_account_id.as_deref(), Some("b"));
+    assert_eq!(status.current_account_id.as_deref(), Some("b"));
+    let new = scheduler.acquire_portable_observed(None, false, |_| {}).await.unwrap();
+    assert_eq!(new.account.id, "b");
+    assert_eq!(new.selection, SelectionReason::ManualPreference);
 }

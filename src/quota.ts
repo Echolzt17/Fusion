@@ -1,7 +1,9 @@
+import type { Account, WindowQuota } from './PoolTelemetry';
+
 export const QUOTA_REFRESH_SECONDS = 600;
 
 export function quotaIsStale(updatedAt: number, now = Date.now()): boolean {
-  const age = now / 1000 - updatedAt;
+  const age = Math.floor(now / 1000) - updatedAt;
   return !Number.isFinite(age) || age < 0 || age > QUOTA_REFRESH_SECONDS;
 }
 
@@ -12,4 +14,22 @@ export function quotaUpdatedLabel(updatedAt: number, now = Date.now()): string {
   if (age < 3600) return `${Math.floor(age / 60)} 分钟前更新`;
   if (age < 86400) return `${Math.floor(age / 3600)} 小时前更新`;
   return `${Math.floor(age / 86400)} 天前更新`;
+}
+
+export function quotaWindowStale(account: Account, window?: WindowQuota, now = Date.now()) {
+  const business = window?.fusionObservedAt != null && window.fusionSource !== 'query';
+  const at = window?.fusionObservedAt ?? account.quota?.updatedAt;
+  return (!business && !!account.quotaError) || at == null || quotaIsStale(at, now)
+    || (window?.reset_at != null && window.reset_at <= now / 1000);
+}
+
+export function remainingQuota(window?: WindowQuota): number | null {
+  const used = window?.used_percent;
+  return typeof used === 'number' && used >= 0 && used <= 100 ? 100 - used : null;
+}
+
+export function quotaPercent(value: number, compact = false): string {
+  if (value > 0 && value < 1) return compact ? '<1%' : '不足 1%';
+  if (value > 5 && value < 5.05) return '>5%';
+  return (value > 0 && value <= 10 && !Number.isInteger(value) ? value.toFixed(1) : Math.round(value)) + '%';
 }

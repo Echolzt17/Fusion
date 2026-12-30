@@ -918,6 +918,151 @@ mod runtime {
         network.set_enabled(false).await.unwrap();
     }
     #[tokio::test]
+    async fn cancelling_manual_batch_keeps_due_business_probe_and_current_lease() {
+        let temporary = tempfile::tempdir().unwrap();
+        let kernel = FakeKernel::new();
+        let network = network(&temporary, kernel.clone());
+        import(&network).await;
+        // Prevent the timer from satisfying the business recheck in our place.
+        network.background.store(true, Ordering::SeqCst);
+        network.set_enabled(true).await.unwrap();
+        let current = network.acquire().await.unwrap().unwrap();
+        let id = current.lease.node_id.clone();
+        current.lease.record_business(false, true);
+        let slots = network.probe_slots.acquire_many(4).await.unwrap();
+        let checking = network.clone();
+        let selected = id.clone();
+        let batch = tokio::spawn(async move { checking.check_nodes(Some(vec![selected])).await });
+        wait_for_probe(&network, &id).await;
+        network.cancel_node_checks();
+        tokio::time::timeout(Duration::from_secs(2), batch)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        {
+            let state = network.state.lock().unwrap();
+            assert!(state.probe_due.contains(&id));
+            assert_eq!(state.index.health[&id].consecutive_failures, 0);
+            assert_eq!(state.index.health[&id].successful_checks, 1);
+        }
+        drop(slots);
+        let next = network.acquire().await.unwrap().unwrap();
+        assert_eq!(current.cache_key, next.cache_key);
+        assert_eq!(network.active.load(Ordering::SeqCst), 2);
+        {
+            let state = network.state.lock().unwrap();
+            assert!(!state.probe_due.contains(&id));
+            assert_eq!(state.index.health[&id].successful_checks, 2);
+        }
+        drop(next);
+        drop(current);
+        network.set_enabled(false).await.unwrap();
+        assert!(!kernel.running());
+    }
+
+    async fn wait_for_probe(network: &Network, id: &str) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !network
+                .probe_locks
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|entry| entry.lock.try_lock().is_err())
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("probe did not acquire the per-node lock");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_manual_batch_spares_inflight_business_and_scheduled_probes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let network = network(&temporary, FakeKernel::new());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        let status = network.set_enabled(true).await.unwrap();
+        let current = status.current_node_id.unwrap();
+        let other = status
+            .nodes
+            .into_iter()
+            .find(|n| n.id != current)
+            .unwrap()
+            .id;
+        let slots = network.probe_slots.acquire_many(4).await.unwrap();
+        let business = network.clone();
+        let request = tokio::spawn(async move { business.acquire().await });
+        wait_for_probe(&network, &current).await;
+        let manual = network.clone();
+        let id = other.clone();
+        let batch = tokio::spawn(async move { manual.check_nodes(Some(vec![id])).await });
+        wait_for_probe(&network, &other).await;
+        network.cancel_node_checks();
+        tokio::time::timeout(Duration::from_secs(2), batch)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let scheduled = network.clone();
+        let id = other.clone();
+        let timer = tokio::spawn(async move {
+            scheduled
+                .background_check(Some(vec![id]), Duration::from_secs(5))
+                .await;
+        });
+        wait_for_probe(&network, &other).await;
+        network.cancel_node_checks(); // A late second click still targets only manual work.
+        drop(slots);
+        let route = request.await.unwrap().unwrap().unwrap();
+        assert_eq!(route.lease.node_id, current);
+        drop(route);
+        timer.await.unwrap();
+        assert!(network
+            .status()
+            .unwrap()
+            .nodes
+            .iter()
+            .all(|n| n.delay_ms == Some(12)));
+        network.set_enabled(false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_pending_recheck_without_counting_a_node_failure() {
+        let temporary = tempfile::tempdir().unwrap();
+        let kernel = FakeKernel::new();
+        let network = network(&temporary, kernel.clone());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        network.set_enabled(true).await.unwrap();
+        let existing = network.acquire().await.unwrap().unwrap();
+        let id = existing.lease.node_id.clone();
+        existing.lease.record_business(false, true);
+        let _slots = network.probe_slots.acquire_many(4).await.unwrap();
+        let business = network.clone();
+        let request = tokio::spawn(async move { business.acquire().await });
+        wait_for_probe(&network, &id).await;
+        let stopping = network.clone();
+        let shutdown = tokio::spawn(async move { stopping.shutdown().await });
+        let result = tokio::time::timeout(Duration::from_secs(2), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(error) if error.contains("正在关闭")));
+        assert!(kernel.running() && !shutdown.is_finished());
+        {
+            let state = network.state.lock().unwrap();
+            assert!(state.probe_due.contains(&id));
+            assert_eq!(state.index.health[&id].failed_checks, 0);
+        }
+        drop(existing);
+        shutdown.await.unwrap().unwrap();
+        assert!(!kernel.running());
+    }
+
+    #[tokio::test]
     async fn disabling_cancels_the_unauthenticated_probe_batch() {
         let temporary = tempfile::tempdir().unwrap();
         let kernel = FakeKernel::new();

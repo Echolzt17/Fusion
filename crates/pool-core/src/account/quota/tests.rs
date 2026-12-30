@@ -77,6 +77,57 @@ async fn quota_scan_discovers_accounts_skips_fresh_and_manual_resets_due_time() 
 }
 
 #[tokio::test]
+async fn positive_quota_reconciles_only_a_verified_subscription_cooldown() {
+    let app = axum::Router::new().route("/usage", get(|| async {
+        Json(json!({"rate_limit":{"allowed":true,"limit_reached":false,
+            "primary_window":{"used_percent":29,"reset_at":now()+86400},"secondary_window":null}}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_dir, mut accounts) = fixture();
+    Arc::get_mut(&mut accounts).unwrap().quota_endpoint =
+        format!("http://{}/usage", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for id in ["exhausted", "recovered", "retry-after", "unknown", "partial"] {
+        add(&accounts, id);
+    }
+    let mut exhausted = accounts.store.account("exhausted").unwrap();
+    exhausted.quota = Some(json!({"updatedAt":now(),"rateLimit":{"allowed":false,
+        "primary_window":{"used_percent":100,"reset_at":now()+1800}}}));
+    accounts.store.save_account(&exhausted).unwrap();
+    let mut partial = accounts.store.account("partial").unwrap();
+    partial.quota = Some(json!({"updatedAt":now(),"rateLimit":{
+        "secondary_window":{"used_percent":100,"reset_at":now()+3600}}}));
+    accounts.store.save_account(&partial).unwrap();
+    for (id, floor) in [("recovered", 1), ("retry-after", 120), ("partial", 1)] {
+        accounts.record_failure(id, 429, 3600, Some(floor)).await.unwrap();
+        let mut account = accounts.store.account(id).unwrap();
+        let cooldown = account.quota_cooldown.as_mut().unwrap();
+        cooldown.observed_at_ms -= 2000;
+        if id == "recovered" {
+            cooldown.retry_until = now() - 1;
+        }
+        accounts.store.save_account(&account).unwrap();
+    }
+    accounts.mark_failure("unknown", 429, 3600).await.unwrap();
+    let scheduler = crate::scheduler::Scheduler::new(accounts.store.clone());
+    let blocked = scheduler.acquire_portable_observed(Some("exhausted"), false, |_| {}).await.err().unwrap();
+    assert!(blocked.contains("2 个额度已用尽、3 个限流冷却中"), "{blocked}");
+    for id in ["recovered", "retry-after", "unknown", "partial"] {
+        accounts.quota(id).await.unwrap();
+    }
+    let backup = scheduler.acquire_portable_observed(Some("exhausted"), false, |_| {}).await.unwrap();
+    assert_eq!(backup.account.id, "recovered");
+    assert_eq!(backup.selection, crate::scheduler::SelectionReason::UnavailableSwitch);
+    assert!(accounts.store.account("recovered").unwrap().quota_cooldown.is_none());
+    assert!((now()+110..=now()+120).contains(&accounts.store.account("retry-after").unwrap().cooldown_until));
+    for id in ["unknown", "partial"] {
+        accounts.quota(id).await.unwrap();
+        assert!(accounts.store.account(id).unwrap().cooldown_until > now()+3500);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn failed_quota_preserves_snapshot_and_waits_next_interval() {
     let calls = Arc::new(AtomicUsize::new(0));
     let handler_calls = calls.clone();
@@ -159,6 +210,7 @@ async fn quota_persists_only_matching_subscription_metadata_and_clears_missing_c
 struct Gate {
     permits: Arc<tokio::sync::Semaphore>,
     arrived: tokio::sync::mpsc::UnboundedSender<String>,
+    reset: i64,
     active: Arc<AtomicUsize>,
     peak: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
@@ -173,7 +225,9 @@ async fn gated(State(gate): State<Gate>, headers: HeaderMap) -> Json<Value> {
         .unwrap();
     gate.permits.acquire().await.unwrap().forget();
     gate.active.fetch_sub(1, Ordering::SeqCst);
-    Json(json!({"rate_limit":{"primary_window":{"used_percent":42}}}))
+    Json(json!({"rate_limit":{"allowed":true,"limit_reached":false,
+        "primary_window":{"used_percent":42,"reset_at":gate.reset},
+        "secondary_window":{"used_percent":35,"reset_at":gate.reset+86400}}}))
 }
 async fn setup_gate() -> (
     tempfile::TempDir,
@@ -184,6 +238,7 @@ async fn setup_gate() -> (
 ) {
     let (arrived, receiver) = tokio::sync::mpsc::unbounded_channel();
     let gate = Gate {
+        reset: now() + 3600,
         permits: Arc::new(tokio::sync::Semaphore::new(0)),
         arrived,
         active: Arc::new(AtomicUsize::new(0)),
@@ -255,6 +310,154 @@ async fn quota_single_flight_limits_two_and_survives_reader_cancellation_without
 }
 
 #[tokio::test]
+async fn older_query_cannot_replace_newer_business_window_or_clear_its_cooldown() {
+    let (_dir, accounts, gate, mut arrived, server) = setup_gate().await;
+    add(&accounts, "a");
+    accounts.record_failure("a", 429, 3600, Some(60)).await.unwrap();
+    let mut account = accounts.store.account("a").unwrap();
+    account.quota_cooldown.as_mut().unwrap().observed_at_ms -= 2000;
+    accounts.store.save_account(&account).unwrap();
+    let pending = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.quota("a").await })
+    };
+    tokio::time::timeout(Duration::from_secs(3), arrived.recv()).await.unwrap().unwrap();
+    let at = chrono::Utc::now().timestamp_millis();
+    let limits = json!({"primary_window":{"used_percent":100,"reset_at":gate.reset}});
+    assert!(save_business_windows(&mut account, &limits, at - 2000, at));
+    accounts.store.save_account(&account).unwrap();
+    gate.permits.add_permits(1);
+    pending.await.unwrap().unwrap();
+    let saved = accounts.store.account("a").unwrap();
+    let r = &saved.quota.as_ref().unwrap()["rateLimit"];
+    assert_eq!(r["primary_window"]["used_percent"], 100.0);
+    assert_eq!(r["primary_window"]["fusionSource"], "business");
+    assert_eq!(r["secondary_window"]["used_percent"], 35.0);
+    assert_eq!(r["secondary_window"]["fusionSource"], "query");
+    assert_eq!(r["limit_reached"], true);
+    assert!(saved.cooldown_until > now() + 3500);
+    assert!(saved.quota_cooldown.is_some());
+    assert_eq!(crate::scheduler::remaining(&saved), Some(0.0));
+    server.abort();
+}
+
+#[test]
+fn long_request_can_report_exhaustion_after_refresh_without_reviving_the_other_window() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let mut a = accounts.store.account("a").unwrap();
+    let t = now() * 1000;
+    let reset = t / 1000 + 7200;
+    let short = |used, reset| json!({"primary_window":{"used_percent":used,"reset_at":reset}});
+    let query = Query {
+        baseline: None,
+        started_ms: t - 900,
+        observed_ms: t - 500,
+        value: json!({"rateLimit":short(30, reset)}),
+    };
+    apply_query(&mut a, &query);
+    assert!(save_business_windows(&mut a, &short(100, reset), t - 900_000, t));
+    assert_eq!(crate::scheduler::remaining(&a), Some(0.0));
+    assert!(!save_business_windows(&mut a, &short(20, reset), t + 100, t + 200));
+    assert!(!save_business_windows(&mut a, &short(30, reset - 1), t + 100, t + 200));
+    assert!(save_business_windows(&mut a, &json!({
+        "secondary_window":{"used_percent":85,"reset_at":reset+86400}
+    }), t + 599_000, t + 601_000));
+    assert!(quota_window_fresh(&a, "primary_window", t / 1000 + 600));
+    assert!(!quota_window_fresh(&a, "primary_window", t / 1000 + 601));
+    assert!(quota_window_fresh(&a, "secondary_window", t / 1000 + 601));
+    // A long-running request can span the actual reset boundary too.
+    assert!(save_business_windows(&mut a, &short(2, reset + 18000), t - 900_000, reset * 1000 + 10));
+    assert!(!save_business_windows(&mut a, &short(100, reset), t, reset * 1000 + 20));
+    let r = &a.quota.as_ref().unwrap()["rateLimit"];
+    assert_eq!(r["primary_window"]["used_percent"], 2.0);
+    assert_eq!(r["limit_reached"], false);
+}
+
+#[test]
+fn partial_query_accepts_new_period_but_cannot_clear_cooldown_or_reuse_old_flags() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let mut a = accounts.store.account("a").unwrap();
+    let t = now();
+    a.quota = Some(json!({"updatedAt":t-10,"rateLimit":{
+        "primary_window":{"used_percent":100,"reset_at":t-1},
+        "secondary_window":{"used_percent":15,"reset_at":t+86400},
+        "allowed":false,"limit_reached":true
+    }}));
+    a.cooldown_until = t + 3600;
+    a.quota_cooldown = Some(QuotaCooldown {
+        observed_at_ms: (t - 10) * 1000, retry_until: t - 1, requires_secondary: true,
+    });
+    let query = Query {
+        baseline: a.quota.clone(),
+        started_ms: t * 1000,
+        observed_ms: t * 1000 + 40,
+        value: json!({"rateLimit":{
+            "primary_window":{"used_percent":2,"reset_at":t+18000},
+            "secondary_window":null,"allowed":true,"limit_reached":false
+        }}),
+    };
+    apply_query(&mut a, &query);
+    assert_eq!(a.cooldown_until, t + 3600);
+    assert_eq!(crate::scheduler::remaining(&a), Some(85.0));
+    let r = &a.quota.as_ref().unwrap()["rateLimit"];
+    assert!(r["allowed"].is_null() && r["limit_reached"].is_null());
+    assert_eq!(r["secondary_window"]["fusionObservedAt"], t - 10);
+}
+
+#[test]
+fn partial_refresh_preserves_legacy_age_and_query_failure_only_invalidates_query_data() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let mut a = accounts.store.account("a").unwrap();
+    let t = now();
+    a.quota = Some(json!({"updatedAt":t-700,"rateLimit":{
+        "secondary_window":{"used_percent":100,"reset_at":t+3600}
+    }}));
+    let query = Query {
+        baseline: a.quota.clone(),
+        started_ms: t * 1000,
+        observed_ms: t * 1000 + 70,
+        value: json!({"rateLimit":{"primary_window":{"used_percent":25,"reset_at":t+300}}}),
+    };
+    apply_query(&mut a, &query);
+    assert!(!quota_window_fresh(&a, "secondary_window", t));
+    assert!(quota_window_fresh(&a, "primary_window", t));
+    assert!(!quota_window_fresh(&a, "primary_window", t + 300));
+    assert_eq!(crate::scheduler::remaining(&a), Some(75.0));
+    let other = json!({"secondary_window":{"used_percent":100,"reset_at":t+3600}});
+    assert!(save_business_windows(&mut a, &other, t*1000+71, t*1000+72));
+    a.quota_error = Some("fixture read failed".into());
+    assert!(!quota_window_fresh(&a, "primary_window", t));
+    assert!(quota_window_fresh(&a, "secondary_window", t));
+}
+
+#[tokio::test]
+async fn confirmed_reset_invalidates_pre_reset_queries_and_inflight_responses() {
+    let (_dir, accounts, gate, mut arrived, server) = setup_gate().await;
+    add(&accounts, "a");
+    let old = {
+        let accounts = accounts.clone();
+        tokio::spawn(async move { accounts.quota("a").await })
+    };
+    tokio::time::timeout(Duration::from_secs(3), arrived.recv()).await.unwrap().unwrap();
+    let mut a = accounts.store.account("a").unwrap();
+    accounts.reset_confirmed(&mut a);
+    accounts.store.save_account(&a).unwrap();
+    gate.permits.add_permits(1);
+    assert!(old.await.unwrap().is_err());
+    assert_eq!(accounts.store.account("a").unwrap().quota, a.quota);
+    let reset_ms = a.quota.as_ref().unwrap()["fusionResetAtMs"].as_i64().unwrap();
+    let old_limits = json!({"primary_window":{"used_percent":100,"reset_at":gate.reset}});
+    assert!(!save_business_windows(&mut a, &old_limits, reset_ms-1, reset_ms+10));
+    gate.permits.add_permits(1);
+    accounts.quota("a").await.unwrap();
+    assert_eq!(crate::scheduler::remaining(&accounts.store.account("a").unwrap()), Some(58.0));
+    server.abort();
+}
+
+#[tokio::test]
 async fn quota_result_cannot_resurrect_a_removed_account() {
     let (_dir, accounts, gate, mut arrived, server) = setup_gate().await;
     add(&accounts, "a");
@@ -305,4 +508,23 @@ async fn removed_then_readded_account_keeps_its_new_refresh_generation() {
     assert!(!accounts.quota_refreshing("a"));
     assert!(accounts.store.account("a").unwrap().quota.is_some());
     server.abort();
+}
+
+#[test]
+fn partial_query_does_not_renew_a_stale_denial() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let mut account = accounts.store.account("a").unwrap();
+    let t = now();
+    account.quota = Some(json!({"updatedAt":t-700,"rateLimit":{
+        "allowed":false,"secondary_window":{"used_percent":25,"reset_at":t+3600}
+    }}));
+    let query = Query {
+        baseline: account.quota.clone(),
+        started_ms: t * 1000,
+        observed_ms: t * 1000 + 70,
+        value: json!({"rateLimit":{"primary_window":{"used_percent":25,"reset_at":t+300}}}),
+    };
+    apply_query(&mut account, &query);
+    assert!(crate::scheduler::Scheduler::new(accounts.store.clone()).available(&account));
 }

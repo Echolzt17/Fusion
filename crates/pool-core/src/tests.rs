@@ -22,6 +22,7 @@ pub fn add(a: &Accounts, id: &str) {
             account_id: format!("chatgpt-{id}"),
             state: "ready".into(),
             cooldown_until: 0,
+            quota_cooldown: None,
             quota: None,
             quota_error: None,
         })

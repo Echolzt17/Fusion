@@ -98,7 +98,7 @@ impl Accounts {
             let lock = self.lock(id);
             let _account_guard = lock.lock().await;
             let mut a = self.store.account(id)?;
-            a.cooldown_until = 0;
+            self.reset_confirmed(&mut a);
             self.store.save_account(&a)?;
         }
         Ok(message.into())

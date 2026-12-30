@@ -147,6 +147,8 @@ async fn interrupted_collaboration_keeps_the_step_guard_and_allows_a_new_user_tu
 async fn low_quota_new_user_turn_switches_atomically_and_records_selection_evidence() {
     let (_dir, accounts) = fixture(); add(&accounts, "a"); add(&accounts, "b");
     let chat = binding_key("thread", "low-quota-chat");
+    crate::scheduler::Scheduler::new(accounts.store.clone())
+        .set_policy(crate::scheduler::SelectionPolicy::QuotaDesc).unwrap();
     accounts.store.bind(&chat, "a").unwrap();
     for (id, used) in [("a", 95), ("b", 0)] {
         let mut a = accounts.store.account(id).unwrap();
@@ -173,6 +175,10 @@ async fn low_quota_new_user_turn_switches_atomically_and_records_selection_evide
     let log = logs.iter().find(|log| log.status == "success").unwrap();
     assert_eq!(log.account.as_deref(), Some("b"));
     assert_eq!(log.diagnostic.as_ref().unwrap().selection, Some(crate::scheduler::SelectionReason::LowQuotaSwitch));
+    let decision = log.diagnostic.as_ref().unwrap().quota_decision.unwrap();
+    assert_eq!(decision.policy, crate::scheduler::SelectionPolicy::QuotaDesc);
+    assert!(decision.low_quota_handoff && decision.backup_available);
+    assert_eq!(decision.remaining_percent, Some(5.0));
     assert!(!serde_json::to_string(&logs).unwrap().contains("PUBLIC LOW QUOTA FIXTURE"));
     gw.abort(); up.abort();
 }
@@ -291,8 +297,10 @@ async fn completed_tool_quota_refusal_continues_on_backup_in_same_turn() {
     assert!(rollover.completed);
     assert_eq!((&*rollover.from_account, &*rollover.to_account, rollover.attempts), ("a", "b", 2));
     assert_eq!(accounts.store.binding(&binding_key("turn", "initial-turn")).unwrap().as_deref(), Some("b"));
-    let cooldown = accounts.store.account("a").unwrap().cooldown_until;
-    assert!(cooldown >= reset_at);
+    let cooled = accounts.store.account("a").unwrap();
+    assert!(cooled.quota_cooldown.is_some());
+    assert!(cooled.cooldown_until >= reset_at);
+    let cooldown = cooled.cooldown_until;
     accounts.mark_failure("a", 429, 60).await.unwrap();
     assert_eq!(accounts.store.account("a").unwrap().cooldown_until, cooldown);
 
@@ -920,7 +928,8 @@ async fn completed_parallel_tools_continue_after_sse_refusal_and_second_account_
             assert_eq!(store.binding(&chat).unwrap().as_deref(), Some("a"));
             assert_eq!(store.binding(&task).unwrap().as_deref(), Some("a"));
             match id {
-                "chatgpt-a" => ([("content-type","text/event-stream")], format!("data: {}\n\ndata: {}\n\n",
+                "chatgpt-a" => ([("content-type","text/event-stream")], format!(
+                    "data: {}\n\ndata: {}\n\n: keep-alive\n\ndata: [DONE]\n\n",
                     json!({"type":"response.created","response":{"id":"refused-attempt","output":[]}}),
                     json!({"type":"response.failed","response":{"error":{"code":"usage_limit_reached"}}})
                 )).into_response(),
@@ -959,6 +968,11 @@ async fn exhausted_account_after_business_header_or_event_is_skipped_at_next_too
                 let id = h["chatgpt-account-id"].to_str().unwrap();
                 captured.lock().unwrap().push(id.to_owned());
                 if !portable::is_tool_step(&v) {
+                    // Regression: the first valid snapshot used to be lost
+                    // whenever authentication or inference crossed a second.
+                    if signal != "other_meter" {
+                        tokio::time::sleep(Duration::from_millis(1100)).await;
+                    }
                     let call = json!({"type":"function_call","call_id":"x","name":"read","arguments":"{}"});
                     let mut headers = HeaderMap::new();
                     headers.insert("content-type", "text/event-stream".parse().unwrap());
@@ -970,8 +984,13 @@ async fn exhausted_account_after_business_header_or_event_is_skipped_at_next_too
                         String::new()
                     } else {
                         let tag = if signal == "event" { "codex" } else { "other" };
-                        format!("data: {}\n\n", json!({"type":"codex.rate_limits","limit_name":tag,
-                            "rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"reset_at":reset}}}))
+                        // Multiple frames may be delivered together. A second
+                        // window must not replace the first observation.
+                        format!("data: {}\n\ndata: {}\n\n",
+                            json!({"type":"codex.rate_limits","limit_name":tag,
+                                "rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"reset_at":reset}}}),
+                            json!({"type":"codex.rate_limits","limit_name":tag,
+                                "rate_limits":{"secondary":{"used_percent":40,"window_minutes":10080,"reset_at":reset+86400}}}))
                     };
                     let done = json!({"type":"response.completed","response":{"id":"previous-tool-model-step",
                         "status":"completed","output":[call]}});
@@ -992,6 +1011,16 @@ async fn exhausted_account_after_business_header_or_event_is_skipped_at_next_too
             .json(&json!({"input":[user]})).send().await.unwrap();
         assert_eq!(first.status(), StatusCode::OK);
         first.bytes().await.unwrap();
+        let observed = accounts.store.account("a").unwrap().quota;
+        if signal == "other_meter" {
+            assert!(observed.is_none());
+        } else {
+            let observed = observed.unwrap();
+            assert_eq!(observed["rateLimit"]["primary_window"]["used_percent"], 100.0);
+            if signal == "event" {
+                assert_eq!(observed["rateLimit"]["secondary_window"]["used_percent"], 40.0);
+            }
+        }
         let step = if signal == "event" {
             // The B request must contain the original user step and the tool call
             // from Fusion's verified, in-memory checkpoint.
@@ -1017,6 +1046,15 @@ async fn exhausted_account_after_business_header_or_event_is_skipped_at_next_too
 
 #[tokio::test]
 async fn output_before_quota_error_preserves_owner_and_blocks_changed_body_replay() {
+    check_quota_error_with_output(false).await;
+}
+
+#[tokio::test]
+async fn output_after_quota_error_preserves_owner_and_blocks_changed_body_replay() {
+    check_quota_error_with_output(true).await;
+}
+
+async fn check_quota_error_with_output(refused_first: bool) {
     for output in [
         json!({"type":"response.output_text.delta","delta":"public partial output"}),
         json!({"type":"response.output_item.added","item":{"type":"function_call","name":"write","call_id":"x"}}),
@@ -1028,9 +1066,9 @@ async fn output_before_quota_error_preserves_owner_and_blocks_changed_body_repla
             let (captured, output) = (captured.clone(), output.clone());
             async move {
                 captured.lock().unwrap().push(h["chatgpt-account-id"].to_str().unwrap().to_owned());
-                ([("content-type","text/event-stream")], format!(
-                    "data: {output}\n\ndata: {}\n\n",
-                    json!({"type":"error","code":"usage_limit_reached"})))
+                let error = json!({"type":"error","code":"usage_limit_reached"});
+                let (first, second) = if refused_first { (error, output) } else { (output, error) };
+                ([("content-type","text/event-stream")], format!("data: {first}\n\ndata: {second}\n\n"))
             }
         }))).await;
         let ctx = ctx(accounts.clone(), upstream);
@@ -1049,4 +1087,52 @@ async fn output_before_quota_error_preserves_owner_and_blocks_changed_body_repla
         assert_eq!(accounts.store.binding(&binding_key("turn","active-turn")).unwrap().as_deref(), Some("a"));
         gw.abort(); up.abort();
     }
+}
+
+#[tokio::test]
+async fn a_429_with_execution_evidence_or_ambiguous_body_cannot_release_a_step() {
+    for (content_type, body) in [
+        ("application/json", r#"{"error":{"code":"usage_limit_reached","tool_calls":[{}]}}"#),
+        ("application/json", r#"{"type":"response.output_item.added","item":{"type":"function_call"}}"#),
+        ("text/event-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"),
+        ("application/json", "{\"error\":"),
+    ] {
+        let (_dir, accounts) = fixture();
+        add(&accounts, "a");
+        add(&accounts, "b");
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let capture = seen.clone();
+        let (upstream, up) = serve(Router::new().route("/responses", post(move |h: HeaderMap| {
+            let capture = capture.clone();
+            async move {
+                capture.lock().unwrap().push(h["chatgpt-account-id"].to_str().unwrap().to_owned());
+                (StatusCode::TOO_MANY_REQUESTS, [("content-type", content_type)], body)
+            }
+        }))).await;
+        let (base, gw) = serve(router(ctx(accounts.clone(), upstream))).await;
+        for input in ["public first", "public changed"] {
+            let result = accounts.local_http.post(format!("{base}/v1/responses")).bearer_auth("test-key")
+                .header("x-codex-turn-metadata", turn("guard-chat", "guard-turn"))
+                .json(&json!({"input":input})).send().await.unwrap();
+            assert_eq!(result.status(), StatusCode::CONFLICT);
+        }
+        assert_eq!(*seen.lock().unwrap(), ["chatgpt-a"]);
+        assert!(accounts.store.account("a").unwrap().quota_cooldown.is_none());
+        gw.abort();
+        up.abort();
+    }
+}
+
+#[test]
+fn retry_floor_preserves_the_longest_delay_and_marks_unknown_headers() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(retry_after(&headers), (None, true));
+    let future = chrono::Utc::now() + chrono::Duration::seconds(180);
+    let date = future.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+    headers.append("retry-after", date.parse().unwrap());
+    let (delay, known) = retry_after(&headers);
+    assert!(known && (175..=180).contains(&delay.unwrap()));
+    headers.append("retry-after", "240".parse().unwrap());
+    headers.append("retry-after", "bad-value".parse().unwrap());
+    assert_eq!(retry_after(&headers), (Some(240), false));
 }

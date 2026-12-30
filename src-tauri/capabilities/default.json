@@ -89,6 +89,7 @@
     "allow-select-account",
     "allow-scheduling-status",
     "allow-set-selection-policy",
+    "allow-set-low-quota-handoff",
     "allow-start-pool",
     "allow-restore-preview",
     "allow-probe",

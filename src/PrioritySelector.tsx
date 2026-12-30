@@ -4,17 +4,22 @@ import './priority-selector.css';
 import type { Log } from './PoolTelemetry';
 
 export type SelectionPolicy = 'auto' | 'subscription_desc' | 'subscription_asc' | 'quota_desc' | 'quota_asc';
-export type SchedulingStatus = { policy: SelectionPolicy; preferredAccountId: string | null; currentAccountId: string | null; recentBusinessRequest?: Log | null };
+export type SchedulingStatus = { policy: SelectionPolicy; lowQuotaHandoff: boolean; preferredAccountId: string | null; currentAccountId: string | null; recentBusinessRequest?: Log | null };
 const options: { value: SelectionPolicy; label: string; detail: string }[] = [
-  { value: 'auto', label: '自动', detail: '新聊天按额度与负载分配；已有聊天在可安全切换且余量不超过 5% 时接力' },
+  { value: 'auto', label: '自动', detail: '新聊天综合考虑剩余额度和并发负载' },
   { value: 'subscription_desc', label: '高订阅优先', detail: '优先使用官方订阅档位较高的账号' },
   { value: 'subscription_asc', label: '低订阅优先', detail: '优先使用官方订阅档位较低的账号' },
   { value: 'quota_desc', label: '高额度优先', detail: '优先使用剩余比例较高的账号' },
   { value: 'quota_asc', label: '低额度优先', detail: '优先使用剩余比例较低的账号' },
 ];
-export function PrioritySelector({ value, disabled, onChange }: { value: SelectionPolicy; disabled: boolean; onChange: (value: SelectionPolicy) => Promise<boolean> }) {
+export function PrioritySelector({ value, lowQuotaHandoff = true, disabled, onChange, onHandoff }: {
+  value: SelectionPolicy; lowQuotaHandoff: boolean; disabled: boolean;
+  onChange: (value: SelectionPolicy) => Promise<boolean>;
+  onHandoff: (enabled: boolean) => Promise<boolean>;
+}) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [position, setPosition] = useState({ top: 0, left: 0, width: 280, maxHeight: 480 });
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -22,24 +27,30 @@ export function PrioritySelector({ value, disabled, onChange }: { value: Selecti
   const applying = useRef(false);
   const id = useId();
   const selected = options.find(o => o.value === value) ?? options[0];
-  function close(focus = false) { restoreFocus.current = focus; setOpen(false); }
+  function close(focus = false) { restoreFocus.current = focus; setOpen(false); setSaveFailed(false); }
   useEffect(() => {
     if (!open && !saving && !disabled && restoreFocus.current) {
       restoreFocus.current = false; button.current?.focus();
     }
   }, [open, saving, disabled]);
-  async function apply(policy: SelectionPolicy) {
+  const handoffSwitch = useRef<HTMLButtonElement>(null);
+  const focusSwitch = useRef(false);
+  async function apply(policy?: SelectionPolicy) {
     if (applying.current || disabled) return;
     applying.current = true; setSaving(true);
-    try { await onChange(policy); }
+    focusSwitch.current = policy === undefined;
+    try {
+      const saved = policy === undefined ? await onHandoff(!lowQuotaHandoff) : await onChange(policy);
+      setSaveFailed(!saved);
+    }
     finally { applying.current = false; setSaving(false); }
   }
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
       const anchor = button.current!.getBoundingClientRect();
-      const width = Math.min(300, window.innerWidth - 24);
-      const height = Math.min(390, window.innerHeight - 80);
+      const width = Math.min(334, window.innerWidth - 24);
+      const height = Math.min(488, window.innerHeight - 80);
       const top = anchor.bottom + height + 10 > window.innerHeight && anchor.top > height
         ? anchor.top - height - 8 : Math.min(anchor.bottom + 8, window.innerHeight - height - 12);
       setPosition({ top: Math.max(44, top), left: Math.max(12, Math.min(anchor.right - width, window.innerWidth - width - 12)), width, maxHeight: height });
@@ -50,7 +61,11 @@ export function PrioritySelector({ value, disabled, onChange }: { value: Selecti
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [open, value, disabled, saving]);
   useEffect(() => {
-    if (open && !saving && !disabled) panel.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
+    if (!open) focusSwitch.current = false;
+    if (open && !saving && !disabled) {
+      if (focusSwitch.current) handoffSwitch.current?.focus();
+      else panel.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
+    }
   }, [open, saving, disabled]);
   useEffect(() => {
     if (!open) return;
@@ -64,7 +79,7 @@ export function PrioritySelector({ value, disabled, onChange }: { value: Selecti
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
   return <>
-    <button className={'priority-trigger ' + (open ? 'expanded' : '')} ref={button} disabled={disabled || saving} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true); } }}>
+    <button className={'priority-trigger ' + (open ? 'expanded' : '')} ref={button} disabled={disabled || saving} aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? id : undefined} onClick={() => open ? close() : setOpen(true)} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true); } }}>
       <svg className="priority-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M6 10h11M9 15h8" /><circle cx="3" cy="10" r="1" /><circle cx="6" cy="15" r="1" /></svg>
       <span>优先使用 <span className="priority-separator">·</span> <strong>{selected.label}</strong></span><svg className="priority-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
     </button>
@@ -76,7 +91,17 @@ export function PrioritySelector({ value, disabled, onChange }: { value: Selecti
         </Fragment>)}
         <div className="glider-container" aria-hidden="true"><div className="glider" /></div>
       </div>
-      <p className="priority-caption">选定后持续使用，不可用时自动分配</p>
+      <div className="handoff-setting">
+        <button ref={handoffSwitch} type="button" role="switch" aria-label="低额度接力" aria-checked={lowQuotaHandoff}
+          aria-describedby={id + '-handoff'} disabled={disabled || saving} onClick={() => void apply()}>
+          <strong>低额度接力</strong><span>剩余 ≤ 5%</span><i aria-hidden="true" />
+        </button>
+        {saveFailed && <p className="warning-text" role="alert">设置未保存，请重试或在通知中心查看原因。</p>}
+        <p id={id + '-handoff'}>{lowQuotaHandoff
+          ? '原账号余量不超过 5% 时，下一步优先交给余量超过 5% 的空闲账号。'
+          : '不提前换号。原账号额度耗尽或不可用时，仍会尝试接力。'}</p>
+        <p>仅限历史完整可读、工具结果齐全的请求。密文和账号专属引用仍由原账号处理。</p>
+      </div>
     </div>, document.body)}
   </>;
 }

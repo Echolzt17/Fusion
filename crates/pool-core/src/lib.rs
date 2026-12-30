@@ -38,6 +38,8 @@ pub struct Account {
     pub account_id: String,
     pub state: String,
     pub cooldown_until: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quota_cooldown: Option<account::QuotaCooldown>,
     pub quota: Option<serde_json::Value>,
     pub quota_error: Option<String>,
 }
@@ -50,7 +52,11 @@ pub struct Settings {
     pub fixed_account: Option<String>,
     #[serde(default)]
     pub selection_policy: scheduler::SelectionPolicy,
+    #[serde(default = "default_low_quota_handoff")]
+    pub low_quota_handoff: bool,
 }
+fn default_low_quota_handoff() -> bool { true }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -58,6 +64,7 @@ impl Default for Settings {
             concurrency: 4,
             fixed_account: None,
             selection_policy: scheduler::SelectionPolicy::Auto,
+            low_quota_handoff: default_low_quota_handoff(),
         }
     }
 }

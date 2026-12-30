@@ -11,7 +11,8 @@ use std::{
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 mod quota;
-pub use quota::QUOTA_REFRESH_INTERVAL_SECS;
+pub use quota::{quota_window_fresh, QUOTA_REFRESH_INTERVAL_SECS};
+pub(crate) use quota::save_business_windows;
 #[cfg(test)]
 mod deletion_tests;
 
@@ -139,6 +140,7 @@ impl Accounts {
             }
             .into(),
             cooldown_until: 0,
+            quota_cooldown: None,
             quota: previous.and_then(|a| a.quota),
             quota_error: None,
         };
@@ -255,13 +257,27 @@ impl Accounts {
         Ok(())
     }
     pub async fn mark_failure(&self, id: &str, status: u16, retry_after: i64) -> Result<()> {
+        self.record_failure(id, status, retry_after, None).await
+    }
+    pub(crate) async fn record_failure(
+        &self, id: &str, status: u16, delay: i64, quota_retry_floor: Option<i64>,
+    ) -> Result<()> {
         let lock = self.lock(id);
         let _guard = lock.lock().await;
         let mut a = self.store.account(id)?;
         if status == 401 {
             a.state = "reauth".into();
         } else if status == 429 {
-            a.cooldown_until = a.cooldown_until.max(now() + retry_after.clamp(1, 86400 * 7));
+            let at = now();
+            let until = at + delay.clamp(1, 86400 * 7);
+            let protected_until = a.quota_cooldown.as_ref().map_or(a.cooldown_until, |q| q.retry_until);
+            a.quota_cooldown = quota_retry_floor.map(|retry| QuotaCooldown {
+                observed_at_ms: chrono::Utc::now().timestamp_millis(),
+                retry_until: protected_until.max(at + retry.clamp(1, 86400 * 7)),
+                requires_secondary: a.quota_cooldown.as_ref().is_some_and(|q| q.requires_secondary)
+                    || a.quota.as_ref().is_some_and(|q| q["rateLimit"]["secondary_window"].is_object()),
+            });
+            a.cooldown_until = a.cooldown_until.max(until);
         }
         self.store.save_account(&a)
     }
@@ -279,4 +295,14 @@ impl Accounts {
             }
         }
     }
+}
+
+/// Only a positively identified Codex subscription quota reset is eligible for
+/// early recovery. Legacy/unknown cooldowns and explicit Retry-After are floors.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuotaCooldown {
+    observed_at_ms: i64,
+    retry_until: i64,
+    requires_secondary: bool,
 }

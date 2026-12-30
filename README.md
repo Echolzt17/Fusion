@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.34 · Windows 10 / 11 x64**
+**当前版本：1.0.35 · Windows 10 / 11 x64**
 
-[下载 v1.0.34 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.34/Fusion_1.0.34_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.34) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.35 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.35/Fusion_1.0.35_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.35) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.35 Codex 额度与接力修复
+
+在「账号控制台 → 优先使用」里，五种排序策略都可单独开关「低额度接力」。默认开启，已有配置缺少该选项时也按开启处理。原账号有效余量不超过 5%，且有余量超过 5% 的空闲备用账号时，下一次符合条件的请求可交给备用账号。关闭后仍会在原账号耗尽或不可用时尝试接力。手动首选只影响新聊天，旧聊天不会改写这个偏好。
+
+只有能完整重建可读历史、已配齐所需工具结果的请求才允许换号。无法恢复的密文、账号专属引用和未完成工具链继续留在原账号。打开「请求日志 → 诊断详情」可核对选号时的余量、策略和限制。大于零且低于 1% 的余量显示为「不足 1%」。
 
 ## v1.0.34 工作台文件搜索和成片核对
 

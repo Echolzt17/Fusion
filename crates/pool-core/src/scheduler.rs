@@ -36,6 +36,7 @@ pub enum SelectionPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct SchedulingStatus {
     pub policy: SelectionPolicy,
+    pub low_quota_handoff: bool,
     pub preferred_account_id: Option<String>,
     pub current_account_id: Option<String>,
     pub recent_business_request: Option<crate::RequestLog>,
@@ -54,8 +55,19 @@ pub struct Scheduler {
 pub struct Lease {
     pub account: Account,
     pub selection: SelectionReason,
+    pub quota_decision: Option<QuotaDecision>,
     scheduler: Arc<Scheduler>,
     image: bool,
+}
+/// Captured when the lease is granted, before another request can change the setting.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaDecision {
+    pub policy: SelectionPolicy,
+    pub low_quota_handoff: bool,
+    pub reserve_percent: f64,
+    pub remaining_percent: Option<f64>,
+    pub backup_available: bool,
 }
 /// Local selection evidence only; contains no account identity or request data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,12 +123,7 @@ fn fresh(at: Option<i64>, now: i64) -> bool {
 fn windows(a: &Account, now: i64) -> impl Iterator<Item = &serde_json::Value> {
     a.quota.iter().flat_map(move |q| {
         ["primary_window", "secondary_window"].into_iter().filter_map(move |key| {
-            let w = &q["rateLimit"][key];
-            let is_fresh = match w["fusionObservedAt"].as_i64() {
-                Some(at) => fresh(Some(at), now),
-                None => a.quota_error.is_none() && fresh(q["updatedAt"].as_i64(), now),
-            };
-            (is_fresh && w["reset_at"].as_i64().is_none_or(|reset| reset > now)).then_some(w)
+            crate::account::quota_window_fresh(a, key, now).then_some(&q["rateLimit"][key])
         })
     })
 }
@@ -139,7 +146,7 @@ fn quota_blocked(a: &Account) -> bool {
         return true;
     }
     let Some(q) = a.quota.as_ref().filter(|q|
-        a.quota_error.is_none() && fresh(q["updatedAt"].as_i64(), now)) else { return false };
+        a.quota_error.is_none() && fresh(q["fusionFlagsAt"].as_i64().or_else(|| q["updatedAt"].as_i64()), now)) else { return false };
     let r = &q["rateLimit"];
     if r["allowed"].as_bool() != Some(false) && r["limit_reached"].as_bool() != Some(true) {
         return false;
@@ -249,6 +256,7 @@ impl Scheduler {
             .filter(|s| !s.is_empty());
         Ok(SchedulingStatus {
             policy: settings.selection_policy,
+            low_quota_handoff: settings.low_quota_handoff,
             preferred_account_id: settings.fixed_account,
             current_account_id: current.filter(|id| self.store.account(id).is_ok()),
             recent_business_request: self.store.latest_business_request()?,
@@ -266,6 +274,12 @@ impl Scheduler {
             .min_by(|a, b| compare(a, b, policy, &state));
         self.store
             .save_scheduling(&settings, selected.map(|a| a.id.as_str()))
+    }
+    pub fn set_low_quota_handoff(&self, enabled: bool) -> Result<()> {
+        let _state = self.state.lock().unwrap();
+        let mut settings = self.store.settings()?;
+        settings.low_quota_handoff = enabled;
+        self.store.save_settings(&settings)
     }
     pub fn select_account(&self, id: Option<String>) -> Result<()> {
         if id.is_none() {
@@ -307,8 +321,8 @@ impl Scheduler {
             .await
     }
     /// The caller has verified a complete portable input. Preserve its chat
-    /// preference while healthy, including when busy. Auto can reserve the
-    /// last few percent for work already bound to the account.
+    /// preference while healthy, including when busy. Early handoff is
+    /// independent of the order used to rank eligible backups.
     pub async fn acquire_portable_observed(
         self: &Arc<Self>,
         preferred: Option<&str>,
@@ -406,21 +420,39 @@ impl Scheduler {
                     let cooling = allow_cooldown
                         && tokio::time::Instant::now() < cooldown_deadline
                         && accounts.iter().any(|a| {
+                            let at = now();
                             !excluded.contains(&a.id)
                                 && pinned.is_none_or(|id| a.id == id)
                                 && !state.removing.contains(&a.id)
                                 && a.state == "ready"
-                                && !quota_blocked(a)
-                                && a.cooldown_until > now()
-                                && a.cooldown_until <= latest_reset
+                                && quota_recovery(a, at).is_some_and(|reset| reset <= latest_reset)
                         });
                     if !cooling {
-                        return Err(if pinned.is_some() {
-                            "原会话账号不可用或冷却较长；请恢复该账号后重试，或新建会话"
-                        } else {
-                            "没有可用账号；请检查授权、暂停、额度或限流冷却状态"
+                        if pinned.is_some() {
+                            return Err("原会话账号不可用或冷却较长；请恢复该账号后重试，或新建会话".into());
                         }
-                        .into());
+                        let at = now();
+                        let (mut exhausted, mut throttled, mut paused, mut reauth, mut other) = (0, 0, 0, 0, 0);
+                        for account in &accounts {
+                            match account.state.as_str() {
+                                _ if excluded.contains(&account.id) || state.removing.contains(&account.id) => other += 1,
+                                "ready" if quota_blocked(account) => exhausted += 1,
+                                "ready" if account.cooldown_until > at => throttled += 1,
+                                "paused" => paused += 1,
+                                "reauth" => reauth += 1,
+                                _ => other += 1,
+                            }
+                        }
+                        if accounts.is_empty() {
+                            return Err("没有可用账号；请先添加 Codex 账号".into());
+                        }
+                        let reasons = [
+                            (exhausted, "额度已用尽"), (throttled, "限流冷却中"),
+                            (paused, "已暂停"), (reauth, "需重新授权"), (other, "暂不可选"),
+                        ].into_iter().filter(|(count, _)| *count > 0)
+                            .map(|(count, reason)| format!("{count} 个{reason}"))
+                            .collect::<Vec<_>>().join("、");
+                        return Err(format!("没有可用账号；{reasons}"));
                     }
                     QueuePhase::Cooldown
                 } else {
@@ -464,8 +496,24 @@ impl Scheduler {
                         else if balance_new_chat { SelectionReason::NewChat }
                         else if manual.as_deref() == Some(candidates[index].id.as_str()) { SelectionReason::ManualPreference }
                         else { SelectionReason::CurrentPreference };
-                    if auto_portable && remaining(&candidates[index]).is_some_and(|left| left <= LOW_QUOTA_RESERVE) {
-                        if let Some(other) = candidates.iter().position(|a| has_reserve(a) && !full(a)) {
+                    // Only a verified portable step may change owners. A pin
+                    // records the policy and remaining quota, never a backup.
+                    let owner = portable_preference.or(pinned);
+                    let backup = candidates.iter().position(|a| {
+                        owner.unwrap_or(&candidates[index].id) != a.id && has_reserve(a) && !full(a)
+                    });
+                    let quota_decision = owner.map(|id| QuotaDecision {
+                        policy: settings.selection_policy,
+                        low_quota_handoff: settings.low_quota_handoff,
+                        reserve_percent: LOW_QUOTA_RESERVE,
+                        remaining_percent: accounts.iter().find(|a| a.id == id).and_then(remaining),
+                        backup_available: backup.is_some(),
+                    });
+                    if matches!(affinity, Affinity::Portable(_)) && settings.low_quota_handoff
+                        && (portable_index.is_some() || auto_portable && owner.is_none())
+                        && remaining(&candidates[index]).is_some_and(|left| left <= LOW_QUOTA_RESERVE)
+                    {
+                        if let Some(other) = backup {
                             index = other;
                             selection = SelectionReason::LowQuotaSwitch;
                         }
@@ -482,7 +530,9 @@ impl Scheduler {
                     }
                     if !full(&candidates[index]) {
                         let account = candidates.swap_remove(index);
-                        if pinned.is_none() && persisted.as_deref() != Some(account.id.as_str()) {
+                        // An existing chat owns only its own binding. It cannot
+                        // replace the preference for the next new chat.
+                        if owner.is_none() && persisted.as_deref() != Some(account.id.as_str()) {
                             self.store.set(CURRENT, &account.id)?;
                         }
                         *state.active.entry(account.id.clone()).or_default() += 1;
@@ -492,6 +542,7 @@ impl Scheduler {
                         return Ok(Lease {
                             account,
                             selection,
+                            quota_decision,
                             scheduler: self.clone(),
                             image,
                         });

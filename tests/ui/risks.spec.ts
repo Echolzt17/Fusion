@@ -4,6 +4,7 @@ async function fixture(page: Page, failures: string[] = [], enabled = true, slow
   await page.addInitScript(({ failures, enabled, slowReset }) => {
     const state = {
       calls: [] as { command: string; args: Record<string, unknown> }[], failures,
+      policy: 'auto', lowQuotaHandoff: true,
       mode: enabled ? 'on' : 'off',
       service: { running: enabled, draining: false, activeRequests: 2, baseUrl: 'http://127.0.0.1:18765/v1' },
       applied: enabled,
@@ -43,7 +44,9 @@ async function fixture(page: Page, failures: string[] = [], enabled = true, slow
           case 'usage': return [];
           case 'usage_dashboard': return null;
           case 'connection_status': return { mode: state.mode, configured: state.applied, recoveryPending: state.applied, reloadRequired: state.reloadRequired, error: state.error, operation: state.operation, phase: state.phase, operationStartedAt: Math.floor(Date.now() / 1000) };
-          case 'scheduling_status': return { policy: 'auto', currentAccountId: 'fixture-a', preferredAccountId: null };
+          case 'scheduling_status': return { policy: state.policy, lowQuotaHandoff: state.lowQuotaHandoff, currentAccountId: 'fixture-a', preferredAccountId: null };
+          case 'set_selection_policy': state.policy = String(args.policy); return;
+          case 'set_low_quota_handoff': state.lowQuotaHandoff = !!args.enabled; return;
           case 'image_compatibility': return { client: { desktop: '26.1027.3384.0', engine: 'codex-cli 0.166.0-alpha.5.1' }, verificationState: state.phase === 'compatibility' ? 'checking' : 'verified', detail: state.phase === 'compatibility' ? '正在本机临时环境检查对话、生图、改图与失败不重放，不使用账号或真实配置' : '当前客户端已通过本机隔离协议检查，实际桌面生图仍需验收', isolatedVerified: state.phase !== 'compatibility', configurationReady: true, routesReady: state.service.running, upstreamImageReceived: false, desktopAcceptance: 'pending' };
           case 'refresh_quota': return;
           case 'reset_credits': if (slowReset) return new Promise(() => {}); return { available_count: 1, credits: [{ id: 'fixture-card', reset_type: 'codex_rate_limits', status: 'available', expires_at: null }] };
@@ -943,4 +946,82 @@ test('highlight uses backend recent business when model checks fill the log page
   });
   await expect(second).not.toHaveClass(/active-account/);
   await expect(page.locator('.account').filter({ hasText: 'fixture@example.test' })).toHaveClass(/active-account/);
+});
+
+test('low quota handoff is independent of policy and a failed save leaves the switch unchanged', async ({ page }) => {
+  await fixture(page);
+  const button = page.getByRole('button', { name: /优先使用/ });
+  await button.click();
+  const toggle = page.getByRole('switch', { name: '低额度接力' });
+  await expect(toggle).toBeChecked();
+  await page.locator('.priority-option').filter({ hasText: '高额度优先' }).click();
+  await expect(button).toContainText('高额度优先');
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeFocused();
+  await expect(page.locator('.handoff-setting')).toContainText('仍会尝试接力');
+  await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await page.setViewportSize({ width: 360, height: 580 });
+  await button.click();
+  await expect(toggle).not.toBeChecked();
+  await page.evaluate(() => (window as any).fixture.failures.push('set_low_quota_handoff'));
+  await toggle.click();
+  await expect(page.locator('.handoff-setting').getByRole('alert')).toContainText('设置未保存');
+  await expect(page.getByRole('button', { name: '通知中心，1 条未读' })).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await page.evaluate(() => (window as any).fixture.failures.length = 0);
+  await toggle.press('Space');
+  await expect(toggle).toBeChecked();
+  await expect(button).toContainText('高额度优先');
+  await expect(toggle).toBeInViewport();
+  await expect(page.locator('.handoff-setting').getByRole('alert')).toHaveCount(0);
+  const panel = page.getByRole('dialog', { name: '优先使用策略' });
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await panel.screenshot({ path: 'test-results/quota-handoff-narrow.png' });
+});
+
+test('quota windows distinguish near-threshold, fractional, exhausted and stale observations', async ({page}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    const now = Math.floor(Date.now()/1000);
+    s.accounts[0].quota = { updatedAt: now, rateLimit: {
+      primary_window: { used_percent: 99.6, fusionObservedAt: now, fusionSource: 'business' },
+      secondary_window: { used_percent: 94.6, fusionObservedAt: now - 700, fusionSource: 'query' },
+    }};
+    s.accounts[0].quotaError = '最近查询失败';
+    s.callbacks[s.listeners['main-visible']]({ payload: true });
+  });
+  const windows = page.locator('.quota-window');
+  await expect(windows.first()).toContainText('不足 1%');
+  await expect(windows.first()).toContainText('剩余额度');
+  await expect(windows.last()).toContainText('5.4%');
+  await expect(windows.last()).toContainText('上次查询');
+  await expect(windows.first().getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0.4');
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.accounts[0].quota.rateLimit.primary_window.used_percent = 100;
+    s.callbacks[s.listeners['main-visible']]({ payload: true });
+  });
+  await expect(windows.first().locator('.quota-number')).toHaveText('0%');
+});
+
+test('successful request shows its saved quota policy and ownership restriction', async ({page}) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.logs = [{ ...s.logs[0], operation: 'responses', diagnostic: {
+      appVersion: '1.0.34', upstreamStatus: 200, responseType: 'sse', failureStage: null,
+      proxySource: 'external_direct', selection: 'bound_account', routing: 'encrypted_history',
+      quotaDecision: { policy: 'quota_desc', lowQuotaHandoff: false, remainingPercent: 0.4,
+        reservePercent: 5, backupAvailable: false },
+    }}];
+  });
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  await page.getByText('诊断详情', { exact: true }).click();
+  const details = page.locator('.log-details').filter({ hasText: '诊断详情' });
+  await expect(details).toContainText('高额度优先，原账号余量不足 1%，低额度接力已关闭');
+  await expect(details).toContainText('包含无法安全迁移的密文历史');
 });

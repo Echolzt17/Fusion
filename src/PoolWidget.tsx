@@ -1,3 +1,4 @@
+import { quotaPercent } from './quota';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -156,9 +157,9 @@ export function PoolWidget() {
   }, [open, applyControl]);
 
   if (!snapshot.on) return null;
-  const quota = snapshot.remaining == null ? '—' : `${Math.round(snapshot.remaining)}%`;
+  const quota = snapshot.remaining == null ? '—' : `${quotaPercent(snapshot.remaining, true)}`;
   const quotaPartial = (snapshot.quotaAccounts ?? 0) < (snapshot.totalAccounts ?? 0);
-  const poolQuota = snapshot.totalRemaining == null ? '—' : `${Math.round(snapshot.totalRemaining)}%${quotaPartial ? '*' : ''}`;
+  const poolQuota = snapshot.totalRemaining == null ? '—' : `${quotaPercent(snapshot.totalRemaining, true)}${quotaPartial ? '*' : ''}`;
   const tokens = snapshot.tokens == null ? '—' : compact(snapshot.tokens) + (snapshot.usagePartial ? '*' : '');
   const quotaTitle = `合计为 ${snapshot.quotaAccounts ?? 0}/${snapshot.totalAccounts ?? 0} 个账号的有效剩余百分比之和；过期、查询失败或缺失不按零计算。不同套餐的百分比不代表相同 Token 余额。`;
   const account = { label: snapshot.currentAccountLabel, plan: snapshot.currentPlanLabel, source: snapshot.currentAccountSource, quota: snapshot.currentQuota };

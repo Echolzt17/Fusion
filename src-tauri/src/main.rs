@@ -572,6 +572,12 @@ async fn scheduling_status(a: tauri::State<'_, App>) -> Result<SchedulingStatus>
     blocking_read("scheduling_status", move || scheduler.status()).await
 }
 #[tauri::command]
+async fn set_low_quota_handoff(a: tauri::State<'_, App>, enabled: bool) -> Result<()> {
+    let _work = a.updates.enter_work()?;
+    let scheduler = a.gateway.scheduler.clone();
+    blocking(move || scheduler.set_low_quota_handoff(enabled)).await
+}
+#[tauri::command]
 async fn set_selection_policy(a: tauri::State<'_, App>, policy: SelectionPolicy) -> Result<()> {
     let _work = a.updates.enter_work()?;
     let scheduler = a.gateway.scheduler.clone();
@@ -996,6 +1002,7 @@ fn main() {
             select_account,
             scheduling_status,
             set_selection_policy,
+            set_low_quota_handoff,
             start_pool,
             restore_preview,
             probe,

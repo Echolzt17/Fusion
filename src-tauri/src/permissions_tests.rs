@@ -56,7 +56,7 @@ fn usage_dashboard() -> &'static str { "fixture" }
 macro_rules! api_fixture_commands {
     ($($name:ident),+ $(,)?) => { $(#[tauri::command] fn $name() -> &'static str { "fixture" })+ };
 }
-api_fixture_commands!(api_sources, save_api_source, remove_api_source, check_api_source,
+api_fixture_commands!(set_low_quota_handoff, api_sources, save_api_source, remove_api_source, check_api_source,
     api_client_status, start_api_connection, stop_api_connection, api_request_logs, open_claude_login,
     ai_pricing, open_pricing_website);
 api_fixture_commands!(claude_pool_status,claude_pool_login,claude_pool_cancel_login,claude_pool_start,claude_pool_stop,claude_pool_account);
@@ -92,7 +92,7 @@ fn widget_cannot_invoke_account_configuration_or_exit_commands() {
             api_client_status, start_api_connection, stop_api_connection, api_request_logs, open_claude_login,
             prepare_error_report, submit_error_report, error_report_status, save_error_report,
             handoff_chats,handoff_prepare,handoff_create,handoff_send,handoff_status,handoff_cancel,handoff_open,
-            usage_dashboard,
+            usage_dashboard, set_low_quota_handoff,
             doubao_pool_status, doubao_pool_action,
             workbench_snapshot, workbench_status, workbench_project, workbench_scan, workbench_pick, workbench_edit, workbench_add_videos, workbench_open, workbench_thumbnail, workbench_export, workbench_cancel_export,
             workbench_review, workbench_files_status, workbench_files_action, workbench_files_search, workbench_files_reveal,
@@ -131,7 +131,7 @@ fn widget_cannot_invoke_account_configuration_or_exit_commands() {
         invoke_key: INVOKE_KEY.into(),
     };
     for name in [
-        "doubao_pool_status", "doubao_pool_action",
+        "set_low_quota_handoff", "doubao_pool_status", "doubao_pool_action",
         "claude_pool_status","claude_pool_login","claude_pool_cancel_login","claude_pool_start","claude_pool_stop","claude_pool_account",
         "network_status", "network_import", "network_refresh", "network_remove",
         "network_save_settings", "network_select", "network_select_subscription", "network_check","network_cancel_check", "network_set_enabled", "network_retry",

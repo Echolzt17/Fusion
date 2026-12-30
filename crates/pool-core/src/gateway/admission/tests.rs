@@ -8,11 +8,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
 async fn large_upload_preserves_length_and_releases_admission_on_resume_or_cancel() {
-    let payload = Bytes::from(serde_json::to_vec(&json!({
-        "input":[{"role":"user","content":[{"type":"input_text","text":"x".repeat(32 * 1024 * 1024)}]}],
+    verify_text_upload(32 * MIB, &[false, true], Duration::from_secs(30)).await;
+}
+
+#[tokio::test]
+#[ignore = "High-memory loopback transfer. Run separately with a single test thread."]
+async fn full_257_mib_text_reaches_the_upstream_byte_for_byte() {
+    verify_text_upload(257 * MIB, &[false], Duration::from_secs(150)).await;
+}
+
+async fn verify_text_upload(text_bytes: usize, cancellations: &[bool], wait: Duration) {
+    let template = json!({
+        "input":[{"role":"user","content":[{"type":"input_text","text":"__TEXT__"}]}],
         "stream":true, "store":false, "instructions":""
-    })).unwrap());
-    for cancel in [false, true] {
+    }).to_string();
+    let (prefix, suffix) = template.split_once("__TEXT__").unwrap();
+    let mut payload = Vec::with_capacity(prefix.len() + text_bytes + suffix.len());
+    payload.extend_from_slice(prefix.as_bytes());
+    payload.resize(prefix.len() + text_bytes, b'x');
+    payload.extend_from_slice(suffix.as_bytes());
+    let payload = Bytes::from(payload);
+    for &cancel in cancellations {
         let (_dir, accounts) = fixture();
         add(&accounts, "a");
         let entered = CancellationToken::new();
@@ -44,12 +60,12 @@ async fn large_upload_preserves_length_and_releases_admission_on_resume_or_cance
         let (base, gateway) = serve(router(context.clone())).await;
         let sending = tokio::spawn(accounts.local_http.post(format!("{base}/v1/responses"))
             .bearer_auth("test-key").header("content-type", "application/json")
-            .body(payload.clone()).timeout(Duration::from_secs(40)).send());
-        tokio::time::timeout(Duration::from_secs(30), entered.cancelled()).await.unwrap();
+            .body(payload.clone()).timeout(wait + Duration::from_secs(10)).send());
+        tokio::time::timeout(wait, entered.cancelled()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         let active = context.requests.snapshot();
         assert_eq!(active[0].phase, "sending");
-        assert_eq!(context.admission.bytes.available_permits(), context.admission.budget - payload.len());
+        assert_eq!(context.admission.bytes.available_permits(), context.admission.budget.saturating_sub(payload.len()));
         assert!(context.scheduler.is_active("a"));
         if cancel {
             context.requests.cancel(&active[0].id).await.unwrap();
@@ -84,6 +100,221 @@ async fn large_upload_preserves_length_and_releases_admission_on_resume_or_cance
 }
 
 #[tokio::test]
+async fn extended_context_upload_reserves_all_bytes_for_either_transfer_mode() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let waiting = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (upstream_waiting, upstream_release) = (waiting.clone(), release.clone());
+    let (upstream, up) = serve(Router::new().route("/responses", post(move |Json(body): Json<Value>| {
+        let (waiting, release) = (upstream_waiting.clone(), upstream_release.clone());
+        async move {
+            assert_eq!(body["input"][0]["content"][0]["text"].as_str().unwrap().len(), 1500);
+            waiting.add_permits(1);
+            release.acquire().await.unwrap().forget();
+            ([("content-type", "text/event-stream")],
+                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n")
+        }
+    }))).await;
+    let mut context = ctx(accounts.clone(), upstream);
+    context.admission = Arc::new(Admission::new(2, 1024, Duration::from_secs(2), Duration::from_secs(4)));
+    let (base, gateway) = serve(router(context.clone())).await;
+    let payload = Bytes::from(json!({"input": "x".repeat(1500)}).to_string());
+    for chunked in [false, true] {
+        let body = if chunked {
+            reqwest::Body::wrap_stream(futures_util::stream::iter([
+                Ok::<_, std::io::Error>(payload.slice(..750)), Ok(payload.slice(750..)),
+            ]))
+        } else {
+            reqwest::Body::from(payload.clone())
+        };
+        let sending = tokio::spawn(accounts.local_http.post(format!("{base}/v1/responses"))
+            .bearer_auth("test-key").header("content-type", "application/json").body(body).send());
+        tokio::time::timeout(Duration::from_secs(4), waiting.acquire()).await.unwrap().unwrap().forget();
+        assert_eq!(context.admission.bytes.available_permits(), 0);
+        release.add_permits(1);
+        let response = sending.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.bytes().await.unwrap();
+        assert_eq!(context.admission.bytes.available_permits(), 1024);
+    }
+    gateway.abort();
+    up.abort();
+}
+
+#[tokio::test]
+async fn chunked_growth_charges_capacity_before_crossing_the_shared_budget() {
+    let admission = Admission::new(2, 1024, Duration::from_secs(2), Duration::from_secs(3));
+    let other = admission
+        .bytes
+        .clone()
+        .acquire_many_owned(200)
+        .await
+        .unwrap();
+    let mut held = admission.bytes.clone().acquire_many_owned(0).await.unwrap();
+    let mut out = Vec::new();
+    for size in [600, 601] {
+        assert!(admission
+            .reserve_buffer(&mut out, &mut held, size, 2048)
+            .await
+            .is_ok());
+        assert!(out.capacity() <= held.num_permits() && held.num_permits() <= 824);
+        out.resize(size, 0);
+    }
+    // Dropping a cancelled wait may not leave a larger buffer or retain a
+    // partial claim on someone else's permits.
+    {
+        let next = admission.reserve_buffer(&mut out, &mut held, 1025, 2048);
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+    }
+    assert!(out.capacity() <= 824);
+    assert_eq!(
+        held.num_permits() + admission.bytes.available_permits(),
+        824
+    );
+    drop(other);
+    assert!(admission
+        .reserve_buffer(&mut out, &mut held, 1025, 2048)
+        .await
+        .is_ok());
+    assert_eq!(held.num_permits(), 1024);
+    assert!(out.capacity() >= 1025 && out.capacity() <= 2048);
+    drop(held);
+    assert_eq!(admission.bytes.available_permits(), 1024);
+}
+
+#[tokio::test]
+async fn declared_limits_are_specific_to_the_operation_without_reading_large_bodies() {
+    let (_dir, accounts) = fixture();
+    let context = ctx(accounts, "http://127.0.0.1:1".into());
+    let (base, server) = serve(router(context.clone())).await;
+    for (path, mib) in [
+        ("responses", 512),
+        ("responses/compact", 512),
+        ("images/generations", 32),
+        ("images/edits", 256),
+    ] {
+        let size = mib * MIB + 1;
+        let mut socket = tokio::net::TcpStream::connect(base.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let headers = format!("POST /v1/{path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-key\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), socket.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        let response = String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 413"), "{path}");
+        assert!(response.contains(&format!("{mib} MiB")));
+        assert!(response.contains(&format!("声明大小为 {size} 字节")));
+        assert_eq!(context.admission.bytes.available_permits(), 256 * MIB);
+        assert_eq!(context.admission.slots.available_permits(), 8);
+    }
+    assert_eq!(context.accounts.store.logs().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn chunked_compact_accepts_exact_limit_and_reports_only_bytes_seen_on_overflow() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (upstream, up) = serve(Router::new().route(
+        "/responses/compact",
+        post(move |Json(body): Json<Value>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(body["input"].as_str().unwrap().len(), 2036);
+                Json(json!({"object":"response.compaction","output":[]}))
+            }
+        }),
+    ))
+    .await;
+    let mut context = ctx(accounts.clone(), upstream);
+    context.admission = Arc::new(Admission::new(
+        2,
+        1024,
+        Duration::from_secs(2),
+        Duration::from_secs(4),
+    ));
+    let (base, gateway) = serve(router(context.clone())).await;
+    for size in [2048, 2049] {
+        let payload = Bytes::from(json!({"input":"x".repeat(size - 12)}).to_string());
+        assert_eq!(payload.len(), size);
+        let body = reqwest::Body::wrap_stream(futures_util::stream::iter([
+            Ok::<_, std::io::Error>(payload.slice(..1024)),
+            Ok(payload.slice(1024..)),
+        ]));
+        let response = accounts
+            .local_http
+            .post(format!("{base}/v1/responses/compact"))
+            .bearer_auth("test-key")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        if size == 2048 {
+            assert_eq!(response.status(), StatusCode::OK);
+            response.bytes().await.unwrap();
+        } else {
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            let failure = response.json::<Value>().await.unwrap();
+            assert!(failure["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("已读取至少 2049 字节"));
+            let logs = accounts.store.logs().unwrap();
+            let log = logs
+                .iter()
+                .find(|l| l.status == "request_too_large")
+                .unwrap();
+            let execution = log.diagnostic.as_ref().unwrap().execution.as_ref().unwrap();
+            assert!(!execution.upstream_attempted);
+            assert_eq!(
+                execution.transport.as_ref().unwrap().request_bytes,
+                Some(2049)
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(context.admission.bytes.available_permits(), 1024);
+        assert!(context.requests.snapshot().is_empty());
+    }
+    gateway.abort();
+    up.abort();
+}
+
+#[tokio::test]
+async fn responses_accepts_a_small_json_object_padded_past_the_previous_256_mib_cap() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let (upstream, up) = serve(Router::new().route("/responses", post(|Json(body): Json<Value>| async move {
+        assert_eq!(body["input"][0]["content"][0]["text"], "public fixture");
+        ([("content-type", "text/event-stream")],
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n")
+    }))).await;
+    let (base, gateway) = serve(router(ctx(accounts.clone(), upstream))).await;
+    let json = Bytes::from_static(br#"{"input":"public fixture"}"#);
+    let spaces = Bytes::from(vec![b' '; MIB]);
+    let size = json.len() + 257 * MIB;
+    let body = reqwest::Body::wrap_stream(futures_util::stream::iter(
+        std::iter::once(Ok::<_, std::io::Error>(json)).chain((0..257).map(move |_| Ok(spaces.clone()))),
+    ));
+    let response = accounts.local_http.post(format!("{base}/v1/responses"))
+        .bearer_auth("test-key").header("content-type", "application/json")
+        .header("content-length", size).body(body).timeout(Duration::from_secs(45))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.bytes().await.unwrap();
+    gateway.abort();
+    up.abort();
+}
+
+#[tokio::test]
 async fn pre_handler_rejections_have_one_matching_reportable_audit_without_upstream() {
     let (_dir, accounts)=fixture();
     let calls=Arc::new(AtomicUsize::new(0));let count=calls.clone();
@@ -98,7 +329,7 @@ async fn pre_handler_rejections_have_one_matching_reportable_audit_without_upstr
     for (index,code) in ["request_too_large","invalid_request","ingress_busy"].into_iter().enumerate() {
         let waiting=if code=="ingress_busy" {Some(context.admission.waiting.clone().acquire_many_owned(32).await.unwrap())} else {None};
         let response=client.post(&url).bearer_auth("test-key").header("content-type","application/json")
-            .body(if code=="request_too_large" {"x".repeat(1025)} else {"private-invalid-json".into()}).send().await.unwrap();
+            .body(if code=="request_too_large" {"x".repeat(2049)} else {"private-invalid-json".into()}).send().await.unwrap();
         let status=response.status().as_u16();
         let header=response.headers()["x-request-id"].to_str().unwrap().to_owned();
         let body:Value=response.json().await.unwrap();
@@ -108,6 +339,10 @@ async fn pre_handler_rejections_have_one_matching_reportable_audit_without_upstr
         let log=logs.iter().find(|l|l.id==header).unwrap();assert_eq!(log.status,code);
         let d=log.diagnostic.as_ref().unwrap();let x=d.execution.as_ref().unwrap();
         assert_eq!(x.local_http_status,Some(status));assert!(!x.upstream_attempted);assert_eq!(d.upstream_status,None);
+        if code == "request_too_large" {
+            assert_eq!(x.transport.as_ref().unwrap().request_bytes, Some(2049));
+            assert!(log.advice.contains("2048"));
+        }
         assert!(log.account.is_none() && log.usage.is_none());
         assert!(crate::error_reports::is_failure(log));
         assert!(!serde_json::to_string(&logs).unwrap().contains("private-"));
@@ -475,7 +710,7 @@ async fn unauthorized_and_oversized_bodies_are_rejected_without_upstream_or_leak
         let r = reqwest::Client::new()
             .post(format!("{base}/v1/responses"))
             .bearer_auth(key)
-            .body(vec![b'x'; 1025])
+            .body(vec![b'x'; 2049])
             .send()
             .await
             .unwrap();

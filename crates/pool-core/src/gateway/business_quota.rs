@@ -80,55 +80,39 @@ impl Snapshot {
         (value.primary.is_some() || value.secondary.is_some()).then_some(value)
     }
 
-    pub(super) fn merge(&self, quota: &mut Value, observed_at: i64) -> bool {
-        let mut changed = false;
-        for (snapshot, slot) in [
-            (&self.primary, "primary_window"),
-            (&self.secondary, "secondary_window"),
+    /// Several rate limit events can arrive in one transport chunk. Keep
+    /// both windows without retaining the events or their raw JSON.
+    pub(super) fn collect(pending: &mut Option<Self>, next: Self) {
+        let current = pending.get_or_insert_with(Self::default);
+        for (slot, signal) in [
+            (&mut current.primary, next.primary),
+            (&mut current.secondary, next.secondary),
         ] {
-            let Some(snapshot) = snapshot else { continue };
-            let previous = &quota["rateLimit"][slot];
-            let previous_at = previous["fusionObservedAt"]
-                .as_i64()
-                .or_else(|| quota["updatedAt"].as_i64())
-                .unwrap_or(0);
-            if previous_at > observed_at
-                || previous["reset_at"]
-                    .as_i64()
-                    .is_some_and(|reset| reset > snapshot.reset)
-                || (previous["reset_at"].as_i64() == Some(snapshot.reset)
-                    && previous["used_percent"]
-                        .as_f64()
-                        .is_some_and(|used| used > snapshot.used))
-            {
-                continue;
-            }
-            quota["rateLimit"][slot] = json!({"used_percent":snapshot.used,"reset_at":snapshot.reset,
-                "limit_window_seconds":snapshot.minutes * 60,"reset_after_seconds":snapshot.reset - observed_at,
-                "fusionObservedAt":observed_at});
-            changed = true;
-        }
-        if changed {
-            let reached = ["primary_window", "secondary_window"].iter().any(|slot| {
-                let window = &quota["rateLimit"][*slot];
-                window["used_percent"].as_f64().is_some_and(|n| n >= 100.0)
-                    && window["reset_at"]
-                        .as_i64()
-                        .is_some_and(|n| n > crate::now())
-            });
-            if reached {
-                quota["rateLimit"]["allowed"] = json!(false);
-                quota["rateLimit"]["limit_reached"] = json!(true);
-            } else if self.primary.is_some() && self.secondary.is_some() {
-                quota["rateLimit"]["allowed"] = json!(true);
-                quota["rateLimit"]["limit_reached"] = json!(false);
+            let Some(signal) = signal else { continue };
+            if slot.as_ref().is_none_or(|previous| {
+                signal.reset > previous.reset
+                    || (signal.reset == previous.reset && signal.used >= previous.used)
+            }) {
+                *slot = Some(signal);
             }
         }
-        changed
+    }
+
+    fn limits(&self) -> Value {
+        let window = |w: &Window| json!({
+            "used_percent": w.used,
+            "reset_at": w.reset,
+            "limit_window_seconds": w.minutes * 60,
+        });
+        json!({
+            "primary_window": self.primary.as_ref().map(window),
+            "secondary_window": self.secondary.as_ref().map(window),
+        })
     }
 }
 
 pub(super) async fn save(a: &Audit, lease: &Lease, snapshot: Snapshot) {
+    let observed_ms = chrono::Utc::now().timestamp_millis();
     let accounts = &a.ctx.accounts;
     let lock = accounts.lock(&lease.account.id);
     let _guard = lock.lock().await;
@@ -138,10 +122,9 @@ pub(super) async fn save(a: &Audit, lease: &Lease, snapshot: Snapshot) {
     if account.account_id != lease.account.account_id || account.state != "ready" {
         return;
     }
-    let quota = account
-        .quota
-        .get_or_insert_with(|| json!({"rateLimit":{},"updatedAt":crate::now()}));
-    if snapshot.merge(quota, a.started_at / 1000) {
+    if crate::account::save_business_windows(
+        &mut account, &snapshot.limits(), a.quota_dispatched_at_ms, observed_ms,
+    ) {
         let _ = accounts.store.save_account(&account);
     }
 }

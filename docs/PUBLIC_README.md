@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.34 · Windows 10 / 11 x64**
+**当前版本：1.0.35 · Windows 10 / 11 x64**
 
-[下载 v1.0.34 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.34/Fusion_1.0.34_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.34) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.35 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.35/Fusion_1.0.35_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.35) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.35 Codex 额度与接力修复
+
+在「账号控制台 → 优先使用」里，五种排序策略都可单独开关「低额度接力」。默认开启，已有配置缺少该选项时也按开启处理。原账号有效余量不超过 5%，且有余量超过 5% 的空闲备用账号时，下一次符合条件的请求可交给备用账号。关闭后仍会在原账号耗尽或不可用时尝试接力。手动首选只影响新聊天，旧聊天不会改写这个偏好。
+
+只有能完整重建可读历史、已配齐所需工具结果的请求才允许换号。无法恢复的密文、账号专属引用和未完成工具链继续留在原账号。打开「请求日志 → 诊断详情」可核对选号时的余量、策略和限制。大于零且低于 1% 的余量显示为「不足 1%」。
 
 ## v1.0.34 工作台文件搜索和成片核对
 
@@ -25,6 +31,10 @@ Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 
 ## v1.0.32 支持直连登录
 
 关闭内置代理后，Fusion 自动选择系统代理或直连，用于 Codex 账号授权、续期、额度、模型目录和对话。
+
+## v1.0.31 的修复
+
+修复新版商店 Codex 完全退出后，Fusion 无法用「启动账号池」打开它的问题。
 
 ## v1.0.30 新增个人工作台
 
@@ -98,7 +108,7 @@ Fusion 是面向 Windows 本机 Codex 桌面客户端的账号池工具。添加
 
 ## 数据与安全边界
 
-请求路径为 **Codex 桌面 → 本机 Fusion 网关 → 本轮所选账号的上游服务**。网关默认仅监听 `127.0.0.1:18765`，使用独立本机密钥鉴权。Codex 订阅池可使用内置代理、系统代理或直连。自动选路在没有代理或 PAC 明确返回直连时使用直连。错误报告由单独的服务接收。
+请求路径为 **Codex 桌面 → 本机 Fusion 网关 → 本轮所选账号的上游服务**。网关默认仅监听 `127.0.0.1:18765`，使用独立本机密钥鉴权。Codex 订阅池可使用内置代理、系统代理或直连。自动选路在没有代理或 PAC 明确返回直连时使用直连；AI 请求不经过 Fusion 错误报告接收服务器。
 
 账号令牌保存在当前 Windows 用户的凭据管理器；Fusion 不读取、复制或替换 Codex / Cockpit 的登录文件。SQLite 保存账号元数据、设置、数值统计和哈希绑定，不保存对话正文、提示词、图片或完整响应。本机项目记忆只保留本地路径、标题和顺序；可读续接投影只在当前请求内存中存在。专用代理订阅信息加密保存，运行时配置仅在受限的临时目录解密。Codex 用户配置中包含本机网关密钥，请勿分享该 provider 定义。
 

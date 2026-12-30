@@ -80,6 +80,7 @@ fn main() {
             "select_account",
             "scheduling_status",
             "set_selection_policy",
+            "set_low_quota_handoff",
             "start_pool",
             "restore_preview",
             "probe",

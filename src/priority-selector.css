@@ -30,7 +30,14 @@
 .priority-copy small{font-size:10px;color:var(--muted);line-height:1.5}
 .priority-check{margin-left:auto;color:var(--accent);opacity:0;transform:scale(.6);transition:.2s}
 .priority-options input:checked+label .priority-check{opacity:1;transform:scale(1)}
-.priority-caption{font-size:10px;color:var(--muted);margin:10px 5px 3px;line-height:1.6}
+.handoff-setting{margin:6px 4px 3px;border-top:1px solid var(--border);padding:8px 8px 0}
+.handoff-setting button{width:100%;display:flex;align-items:center;justify-content:flex-start;gap:8px;border:0;background:none;box-shadow:none;padding:3px 0;min-height:30px;font-size:13px}
+.handoff-setting button span,.handoff-setting p{color:var(--muted);font-size:12px;line-height:1.55}
+.handoff-setting p{margin:4px 0 0}
+.handoff-setting i{margin-left:auto;width:34px;padding:3px;border-radius:12px;background:var(--muted)}
+.handoff-setting i::before{content:'';display:block;width:14px;height:14px;border-radius:50%;background:white}
+.handoff-setting [aria-checked=true] i{background:var(--accent)}
+.handoff-setting [aria-checked=true] i::before{transform:translateX(14px)}
 .accounts-heading{flex-wrap:wrap}.accounts-heading>.button-row{margin-left:auto}
 .account-selection-tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}.account-selection-tags em{font-size:9px;font-style:normal;color:var(--accent);padding:2px 5px;border:1px solid var(--border);border-radius:4px}
 .fields .priority-trigger{margin-top:8px;width:100%}

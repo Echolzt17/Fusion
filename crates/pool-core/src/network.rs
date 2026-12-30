@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use tokio_util::sync::CancellationToken;
 pub use types::*;
 
 pub trait KernelBackend: Send + Sync {
@@ -70,7 +71,9 @@ pub struct Network {
     controller: reqwest::Client,
     wake_checks: tokio::sync::Notify,
     checks_paused: AtomicUsize,
-    check_cancel: Mutex<tokio_util::sync::CancellationToken>,
+    // Lifecycle pauses cancel all probes. The UI may only cancel its own batch.
+    check_cancel: Mutex<CancellationToken>,
+    manual_check_cancel: Mutex<Option<CancellationToken>>,
     probe_slots: tokio::sync::Semaphore,
     probe_locks: Mutex<std::collections::BTreeMap<String, Arc<NodeProbe>>>,
 }
@@ -178,7 +181,8 @@ impl Network {
             controller,
             wake_checks: tokio::sync::Notify::new(),
             checks_paused: AtomicUsize::new(0),
-            check_cancel: Mutex::new(tokio_util::sync::CancellationToken::new()),
+            check_cancel: Mutex::new(CancellationToken::new()),
+            manual_check_cancel: Mutex::new(None),
             probe_slots: tokio::sync::Semaphore::new(4),
             probe_locks: Mutex::new(std::collections::BTreeMap::new()),
         }))
@@ -265,7 +269,21 @@ impl Network {
             if !needs_check {
                 break;
             }
-            let delay = self.probe(&runtime, &selected).await;
+            let cancellation = self
+                .check_cancel
+                .lock()
+                .map_err(|_| "节点检查状态不可用")?
+                .clone();
+            let delay = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => {
+                    if self.stopping.load(Ordering::SeqCst) {
+                        return Err("专用网络正在关闭，未发送请求".into());
+                    }
+                    return Err("节点健康复核已暂停，未发送请求".into());
+                }
+                delay = self.probe(&runtime, &selected) => delay,
+            };
             let mut state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
             if delay.is_some() {
                 break;
@@ -1055,26 +1073,37 @@ impl Network {
         self.status()
     }
     pub async fn check_nodes(self: &Arc<Self>, ids: Option<Vec<String>>) -> Result<NetworkStatus> {
+        self.run_node_checks(ids, true).await
+    }
+    async fn run_node_checks(
+        self: &Arc<Self>,
+        ids: Option<Vec<String>>,
+        manual: bool,
+    ) -> Result<NetworkStatus> {
         if self.checks_paused.load(Ordering::SeqCst) != 0 {
             return self.status();
         }
         let Ok(_check) = self.checks.try_lock() else {
             return self.status();
         };
-        {let mut token=self.check_cancel.lock().map_err(|_|"节点检查状态不可用")?;if token.is_cancelled(){*token=tokio_util::sync::CancellationToken::new();}}
+        let cancellation = self
+            .check_cancel
+            .lock()
+            .map_err(|_| "节点检查状态不可用")?
+            .child_token();
+        if manual {
+            *self.manual_check_cancel.lock().map_err(|_| "节点检查状态不可用")? =
+                Some(cancellation.clone());
+        }
         let _flag = Flag::new(&self.checking).ok_or("节点检查正在进行")?;
         let _barrier = self.routes.read().await;
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Fusion 正在退出".into());
         }
-        if self.checks_paused.load(Ordering::SeqCst) != 0 {
+        if self.checks_paused.load(Ordering::SeqCst) != 0 || cancellation.is_cancelled() {
+            drop(_flag);
             return self.status();
         }
-        let cancellation = self
-            .check_cancel
-            .lock()
-            .map_err(|_| "节点检查状态不可用")?
-            .clone();
         let nodes = {
             let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
             let snapshot = state.snapshot.as_ref().ok_or("请先导入订阅")?;
@@ -1132,7 +1161,13 @@ impl Network {
         drop(_flag);
         self.status()
     }
-    pub fn cancel_node_checks(&self) {if let Ok(token)=self.check_cancel.lock(){token.cancel();}}
+    pub fn cancel_node_checks(&self) {
+        if let Ok(mut batch) = self.manual_check_cancel.lock() {
+            if let Some(token) = batch.take() {
+                token.cancel();
+            }
+        }
+    }
     fn pause_checks(self: &Arc<Self>) -> CheckPause {
         self.checks_paused.fetch_add(1, Ordering::SeqCst);
         if let Ok(token) = self.check_cancel.lock() {
@@ -1147,15 +1182,17 @@ impl Network {
     }
     fn resume_checks(&self) {
         if let Ok(mut token) = self.check_cancel.lock() {
-            if self.checks_paused.load(Ordering::SeqCst) == 0
+            if token.is_cancelled()
+                && self.checks_paused.load(Ordering::SeqCst) == 0
                 && !self.stopping.load(Ordering::SeqCst)
             {
-                *token = tokio_util::sync::CancellationToken::new();
+                *token = CancellationToken::new();
             }
         }
     }
+    // Callers own cancellation. Dropping an unfinished probe releases its lock
+    // and slot without counting a failure or clearing the pending recheck.
     async fn probe(&self, runtime: &Runtime, id: &str) -> Option<u64> {
-        let cancellation = self.check_cancel.lock().ok()?.clone();
         let entry = self
             .probe_locks
             .lock()
@@ -1164,7 +1201,7 @@ impl Network {
             .or_default()
             .clone();
         let generation = entry.generation.load(Ordering::SeqCst);
-        let _node = tokio::select! { biased; _ = cancellation.cancelled() => return None, node = entry.lock.lock() => node };
+        let _node = entry.lock.lock().await;
         if entry.generation.load(Ordering::SeqCst) != generation {
             return self
                 .state
@@ -1175,19 +1212,16 @@ impl Network {
                 .get(id)
                 .and_then(|h| h.latency_ms);
         }
-        let round = async {
-            match self
-                .probe_url(runtime, id, "https://www.gstatic.com/generate_204")
-                .await
-            {
-                Some(delay) => Some(delay),
-                None => {
-                    self.probe_url(runtime, id, "https://cp.cloudflare.com/generate_204")
-                        .await
-                }
+        let delay = match self
+            .probe_url(runtime, id, "https://www.gstatic.com/generate_204")
+            .await
+        {
+            Some(delay) => Some(delay),
+            None => {
+                self.probe_url(runtime, id, "https://cp.cloudflare.com/generate_204")
+                    .await
             }
         };
-        let delay = tokio::select! { biased; _ = cancellation.cancelled() => return None, delay = round => delay };
         if let Ok(mut state) = self.state.lock() {
             state.probe_due.remove(id);
             state
@@ -1288,7 +1322,7 @@ impl Network {
         // A large subscription cannot monopolize the scheduler: completed
         // rounds are already saved; dropping this future cancels only unfinished
         // credential-free probes, which remain due for the next priority pass.
-        let _ = tokio::time::timeout(budget, self.check_nodes(ids)).await;
+        let _ = tokio::time::timeout(budget, self.run_node_checks(ids, false)).await;
     }
     fn background_due_nodes(&self) -> Vec<String> {
         let Ok(state) = self.state.lock() else {
@@ -1418,7 +1452,7 @@ impl Drop for CheckPause {
             if self.0.checks_paused.fetch_sub(1, Ordering::SeqCst) == 1
                 && !self.0.stopping.load(Ordering::SeqCst)
             {
-                *token = tokio_util::sync::CancellationToken::new();
+                *token = CancellationToken::new();
             }
         } else {
             self.0.checks_paused.fetch_sub(1, Ordering::SeqCst);

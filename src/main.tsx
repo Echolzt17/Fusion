@@ -8,7 +8,7 @@ import { Modal } from './Modal';
 import { NotificationCenter, useNotifications } from './NotificationCenter';
 import { type NoticeInput } from './notifications';
 import { createReadCoordinator } from './refresh';
-import { quotaIsStale, quotaUpdatedLabel } from './quota';
+import { quotaIsStale, quotaUpdatedLabel, quotaWindowStale } from './quota';
 import './style.css';
 import './account-selection.css';
 import './conversation-guide.css';
@@ -90,7 +90,7 @@ function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [settings, setSettings] = useState<Settings>({ port: 18765, concurrency: 4, fixedAccount: null, selectionPolicy: 'auto' });
   const schedulingRevision = useRef(0);
-  const [scheduling, setScheduling] = useState<SchedulingStatus>({ policy: 'auto', preferredAccountId: null, currentAccountId: null });
+  const [scheduling, setScheduling] = useState<SchedulingStatus>({ policy: 'auto', lowQuotaHandoff: true, preferredAccountId: null, currentAccountId: null });
   const [service, setService] = useState<Service>({ running: false, draining: false, activeRequests: 0, baseUrl: 'http://127.0.0.1:18765/v1' });
   const [readState, setReadState] = useState<Record<string, { error: string | null; at?: number }>>({});
   const [shutdown, setShutdown] = useState<'stop' | 'exit' | null>(null);
@@ -239,12 +239,22 @@ function App() {
     }).finally(() => { quotaBatch.current = null; setAllQuotaRefreshing(false); });
     quotaBatch.current = pending;
   }
-  async function changePolicy(policy: SelectionPolicy): Promise<boolean> {
+  async function updateScheduling(change: { policy: SelectionPolicy } | { enabled: boolean }): Promise<boolean> {
     setBusy(true); reader.current!.invalidate();
-    try { await invoke('set_selection_policy', { policy }); schedulingRevision.current++; setScheduling(s => ({ ...s, policy, preferredAccountId: null })); reader.current!.invalidate(); refresh(); return true; }
+    try {
+      await invoke('policy' in change ? 'set_selection_policy' : 'set_low_quota_handoff', change);
+      schedulingRevision.current++;
+      setScheduling(s => 'policy' in change ? { ...s, policy: change.policy, preferredAccountId: null }
+        : { ...s, lowQuotaHandoff: change.enabled });
+      reader.current!.invalidate();
+      refresh();
+      return true;
+    }
     catch (e) { notify({ text: String(e), error: true }); return false; }
     finally { setBusy(false); }
   }
+  const priority = <PrioritySelector value={scheduling.policy} lowQuotaHandoff={scheduling.lowQuotaHandoff}
+    disabled={busy} onChange={policy => updateScheduling({ policy })} onHandoff={enabled => updateScheduling({ enabled })} />;
   async function probe() {
     return invoke<string>('probe');
   }
@@ -313,7 +323,7 @@ function App() {
         <div className="overview-line"><span>可用账号 <b>{available} / {accounts.length}</b></span><span>{scheduling.preferredAccountId ? '手动优先' : '策略分配'}</span><span>用量已上报 <b>{num(measured)} / {num(requests)}</b> 次请求</span></div>
         </div><div className="dashboard-grid"><UsageDashboard data={dashboardUsage} onDetails={() => setPage('logs')} />
         </div>
-        <div className="accounts-section"><div className="section-head accounts-heading"><div><h2>我的账号 <span className="count">{accounts.length}</span></h2><p className="quota-refresh-note">额度每 10 分钟自动更新 · 可随时手动刷新{allQuotaRefreshing && <span role="status"> · 正在刷新全部额度…</span>}</p></div><div className="button-row"><PrioritySelector value={scheduling.policy} disabled={busy} onChange={changePolicy} /><button disabled={busy || allQuotaRefreshing || !accounts.some(a => a.state !== 'deleting' && a.state !== 'reauth')} aria-busy={allQuotaRefreshing} onClick={refreshAllQuotas}>刷新全部额度</button><ActionButton kind="add" className="primary" disabled={busy || pending} onClick={() => void run(() => invoke('login', { accountId: null }))}>添加账号</ActionButton></div></div>
+        <div className="accounts-section"><div className="section-head accounts-heading"><div><h2>我的账号 <span className="count">{accounts.length}</span></h2><p className="quota-refresh-note">额度每 10 分钟自动更新 · 可随时手动刷新{allQuotaRefreshing && <span role="status"> · 正在刷新全部额度…</span>}</p></div><div className="button-row">{priority}<button disabled={busy || allQuotaRefreshing || !accounts.some(a => a.state !== 'deleting' && a.state !== 'reauth')} aria-busy={allQuotaRefreshing} onClick={refreshAllQuotas}>刷新全部额度</button><ActionButton kind="add" className="primary" disabled={busy || pending} onClick={() => void run(() => invoke('login', { accountId: null }))}>添加账号</ActionButton></div></div>
         {pending && <div className="login-actions"><button disabled={busy} onClick={() => void run(() => invoke('cancel_login'))}>取消登录</button></div>}
         {accounts.length === 0 ? <section className="empty"><div className="empty-icon"><Icon name="plus" /></div><h3>尚无账号</h3></section> : <div className="account-list">{accounts.map(a => {
           const cooling = a.cooldownUntil > Date.now() / 1000;
@@ -323,7 +333,7 @@ function App() {
           const refreshing = !!quotaRefreshing[a.id] || !!a.quotaRefreshing;
           const stale = !!a.quotaError || !!a.quota && quotaIsStale(a.quota.updatedAt);
           return <article className={'account ' + (selected ? 'active-account' : '')} key={a.id}><div className="account-banner"><span className="account-notch">CODEX / 账号</span><div className="account-tools"><AccountTool tool="refresh" title={refreshing ? '正在刷新额度' : '刷新额度'} aria-label="刷新额度" aria-busy={refreshing} disabled={busy || refreshing || a.state === 'deleting' || a.state === 'reauth'} onClick={() => void refreshQuota(a.id).catch(e => notify({ text: String(e), error: true }))} /><AccountTool tool="auth" title="重新授权" aria-label="重新授权" disabled={busy || pending || a.state === 'deleting'} onClick={() => void run(() => invoke('login', { accountId: a.id }))} /><AccountTool tool={a.state === 'paused' ? 'resume' : 'pause'} title={a.state === 'paused' ? '恢复账号' : '暂停账号'} aria-label={a.state === 'paused' ? '恢复账号' : '暂停账号'} disabled={busy || a.state === 'reauth' || a.state === 'deleting'} onClick={() => void run(() => invoke('pause_account', { id: a.id, paused: a.state !== 'paused' }))} /></div></div><div className="account-top"><div className="avatar">{a.email[0]?.toUpperCase()}</div><div className="account-info"><h3>{a.email}</h3><span>{a.planLabel || '套餐未知'}</span></div><span className={'badge ' + (a.state !== 'ready' || cooling ? 'warning' : '')}>{cooling && a.state === 'ready' ? '冷却中' : labels[a.state] || a.state}</span></div>
-            <div className="quota-grid"><Quota data={a.quota?.rateLimit?.primary_window} fallback="短周期" stale={stale} /><Quota data={a.quota?.rateLimit?.secondary_window} fallback="长周期" stale={stale} /></div>
+            <div className="quota-grid"><Quota precise data={a.quota?.rateLimit?.primary_window} fallback="短周期" stale={quotaWindowStale(a, a.quota?.rateLimit?.primary_window)} /><Quota precise data={a.quota?.rateLimit?.secondary_window} fallback="长周期" stale={quotaWindowStale(a, a.quota?.rateLimit?.secondary_window)} /></div>
             <div className="quota-meta"><SubscriptionCountdown account={a} /><div className="quota-update" aria-live="polite">{refreshing && <span className="quota-refreshing"><i className="spinner" aria-hidden="true" />更新中</span>}{a.quota ? <time className={stale ? 'is-stale' : ''} dateTime={new Date(a.quota.updatedAt * 1000).toISOString()} title={`查询时间：${date(a.quota.updatedAt)}`}>{quotaUpdatedLabel(a.quota.updatedAt)}{stale ? ' · 上次数据' : ''}</time> : <span>{refreshing ? '正在获取首次额度' : a.state === 'reauth' ? '重新授权后自动查询' : a.state === 'deleting' ? '账号正在移除' : '等待自动查询，也可手动刷新'}</span>}</div>{cooling && <span>冷却至 {date(a.cooldownUntil)}</span>}{a.quotaError && <span className="warning-text">{a.quotaError}；{a.quota ? '保留上次结果' : '额度未知'}</span>}</div>
             <div className="account-tokens"><span>累计 Token <b>{u?.measuredRequests ? num(u.tokens.totalTokens) : '—'}</b></span><span>输入 <b>{u?.measuredRequests ? num(u.tokens.inputTokens) : '—'}</b></span><span>输出 <b>{u?.measuredRequests ? num(u.tokens.outputTokens) : '—'}</b></span></div>
             <ActionButton kind="start" className="account-enable" disabled={busy || pending || !a.available || transitioning || connection.mode === 'unknown'} onClick={() => void run(() => activate(a.id))}><Icon name="power" />{preferred ? '已设为手动优先' : '设为手动优先'}<Icon name="arrow" /></ActionButton>
@@ -339,7 +349,7 @@ function App() {
           <p>{imageCompatibility?.upstreamImageReceived ? '上游已返回图片；Codex 展示、保存及多轮改图仍待真实验收。' : '真实生图待验收；模型目录连通不代表生图可用。'}</p>
           <p className="hint">生成后继续修改保持原会话账号。取消、断网或超时均不会自动重放；上游任务是否停止无法保证。</p>
         </section>
-        <section><div className="section-head"><div><h2>服务设置</h2></div></div><div className="fields"><label>监听端口<input type="number" min="1" max="65535" disabled={connection.mode !== 'off' || busy} value={settings.port} onChange={e => setSettings({ ...settings, port: Number(e.target.value) })} /></label><label>单账号并发<input type="number" min="1" max="16" disabled={connection.mode !== 'off' || busy} value={settings.concurrency} onChange={e => setSettings({ ...settings, concurrency: Number(e.target.value) })} /></label><div className="priority-setting"><span>账号优先规则</span><PrioritySelector value={scheduling.policy} disabled={busy} onChange={changePolicy} /></div></div><button disabled={busy || connection.mode !== 'off'} onClick={() => void run(() => invoke('save_settings', { settings }), '设置已保存')}>保存设置</button></section>
+        <section><div className="section-head"><div><h2>服务设置</h2></div></div><div className="fields"><label>监听端口<input type="number" min="1" max="65535" disabled={connection.mode !== 'off' || busy} value={settings.port} onChange={e => setSettings({ ...settings, port: Number(e.target.value) })} /></label><label>单账号并发<input type="number" min="1" max="16" disabled={connection.mode !== 'off' || busy} value={settings.concurrency} onChange={e => setSettings({ ...settings, concurrency: Number(e.target.value) })} /></label><div className="priority-setting"><span>账号优先规则</span>{priority}</div></div><button disabled={busy || connection.mode !== 'off'} onClick={() => void run(() => invoke('save_settings', { settings }), '设置已保存')}>保存设置</button></section>
         <PricingCards data={pricing} />
         <LocalProjectsCard disabled={busy || transitioning || !!shutdown || service.activeRequests > 0} />
         <NetworkCards poolRunning={poolOn} onError={message => notify({ text: message, error: true })} onNotice={message => notify({ text: message, error: false })} />

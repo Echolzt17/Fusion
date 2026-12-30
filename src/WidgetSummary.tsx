@@ -1,3 +1,4 @@
+import { quotaPercent } from './quota';
 // Adapted from SSpisso/kind-cobra-45 (MIT); see THIRD_PARTY_NOTICES.md.
 export type RequestSummary = {
   requests: number; measuredRequests: number; totalTokens: number;
@@ -48,7 +49,7 @@ export function WidgetSummary({ details, account, scope, onScopeChange, warning,
         <p className="widget-account-name"><strong>{account?.label || '待确认账号'}</strong><span>{account?.plan || '套餐未知'}</span></p>
         <dl className="widget-quota-windows">{(['primaryWindow', 'secondaryWindow'] as const).map((key, i) => {
           const window = account?.quota?.[key];
-          return <div key={key}><dt>{cycle(window?.windowSeconds, i === 0 ? '短周期' : '长周期')}</dt><dd>{window?.remaining == null ? '—' : `${Math.round(window.remaining)}% 剩余`}</dd><small>{window?.resetAt ? `${date(window.resetAt)} 重置` : '重置时间未知'}</small></div>;
+          return <div key={key}><dt>{cycle(window?.windowSeconds, i === 0 ? '短周期' : '长周期')}</dt><dd>{window?.remaining == null ? '—' : `${quotaPercent(window.remaining, true)} 剩余`}</dd><small>{window?.resetAt ? `${date(window.resetAt)} 重置` : '重置时间未知'}</small></div>;
         })}</dl>
         <p className="widget-history-note">快照 {date(account?.quota?.updatedAt)}{account?.quota?.state === 'stale' ? ' · 已过期，等待刷新' : account?.quota?.state === 'query_failed' ? ' · 查询失败，额度未知' : !account?.quota || account.quota.state === 'unknown' ? ' · 额度待查询' : ''}</p>
         <p className="widget-history-note">此处显示账号池额度，Codex 菜单里的套餐属于原生登录账号。并发请求可能使用其他池账号。</p>

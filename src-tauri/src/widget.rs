@@ -550,25 +550,26 @@ struct QuotaSnapshot {
 }
 fn quota_snapshot(account: &pool_core::Account, now: i64) -> QuotaSnapshot {
     let quota = account.quota.as_ref();
-    let updated_at = quota.and_then(|q| q["updatedAt"].as_i64()).filter(|at| *at > 0);
-    let fresh = updated_at.and_then(|at| now.checked_sub(at))
-        .is_some_and(|age| (0..=pool_core::account::QUOTA_REFRESH_INTERVAL_SECS).contains(&age));
-    let reset = quota.is_some_and(|q| ["primary_window", "secondary_window"].iter().any(|key| {
-        q["rateLimit"][key]["reset_at"].as_i64().is_some_and(|at| at > 0 && at <= now)
-    }));
-    let state = if account.quota_error.is_some() { "query_failed" }
-        else if quota.is_none() || updated_at.is_none() { "unknown" }
-        else if !fresh || reset { "stale" } else { "valid" };
+    let updated_at = quota.and_then(|q| {
+        [q["updatedAt"].as_i64(), q["rateLimit"]["primary_window"]["fusionObservedAt"].as_i64(),
+            q["rateLimit"]["secondary_window"]["fusionObservedAt"].as_i64()]
+            .into_iter().flatten().filter(|at| *at > 0 && *at <= now).max()
+    });
     let window = |key: &str| {
         let value = quota.map(|q| &q["rateLimit"][key]);
         QuotaWindow {
-            remaining: (state == "valid").then(|| value.and_then(|q| q["used_percent"].as_f64())
-                .filter(|used| used.is_finite()).map(|used| (100. - used).clamp(0., 100.))).flatten(),
+            remaining: value.filter(|_| pool_core::account::quota_window_fresh(account, key, now))
+                .and_then(|v| v["used_percent"].as_f64()).map(|used| 100. - used),
             reset_at: value.and_then(|q| q["reset_at"].as_i64()).filter(|at| *at > 0),
             window_seconds: value.and_then(|q| q["limit_window_seconds"].as_i64()).filter(|seconds| *seconds > 0),
         }
     };
-    QuotaSnapshot { updated_at, state, primary_window: window("primary_window"), secondary_window: window("secondary_window") }
+    let primary_window = window("primary_window");
+    let secondary_window = window("secondary_window");
+    let state = if primary_window.remaining.is_some() || secondary_window.remaining.is_some() { "valid" }
+        else if account.quota_error.is_some() { "query_failed" }
+        else if updated_at.is_none() { "unknown" } else { "stale" };
+    QuotaSnapshot { updated_at, state, primary_window, secondary_window }
 }
 fn quota_remaining(account: &pool_core::Account, now: i64) -> Option<f64> {
     let quota = quota_snapshot(account, now);
@@ -637,15 +638,18 @@ pub async fn widget_snapshot(a: tauri::State<'_, App>, app: tauri::AppHandle, de
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_account(id: &str) -> pool_core::Account {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "email": "fixture@example.test", "accountId": "fixture",
+            "state": "ready", "cooldownUntil": 0
+        })).unwrap()
+    }
     #[test]
     fn quota_uses_the_limiting_window_and_rejects_unknown_or_expired_snapshots() {
-        let mut account = pool_core::Account {
-            id: "fixture".into(), email: "fixture@example.test".into(), account_id: "fixture".into(),
-            state: "ready".into(), cooldown_until: 0, quota_error: None,
-            quota: Some(serde_json::json!({"updatedAt":1000,"rateLimit":{
+        let mut account = fixture_account("fixture");
+        account.quota = Some(serde_json::json!({"updatedAt":1000,"rateLimit":{
                 "primary_window":{"used_percent":17,"reset_at":2000},
-                "secondary_window":{"used_percent":40,"reset_at":3000}}})),
-        };
+                "secondary_window":{"used_percent":40,"reset_at":3000}}}));
         assert_eq!(quota_remaining(&account, 1100), Some(60.));
         assert_eq!(quota_remaining(&account, 1600), Some(60.));
         assert_eq!(quota_remaining(&account, 1601), None);
@@ -654,15 +658,20 @@ mod tests {
         assert_eq!(quota_remaining(&account, 1100), None);
         account.quota_error = None;
         account.quota.as_mut().unwrap()["rateLimit"]["primary_window"]["reset_at"] = serde_json::json!(1100);
-        assert_eq!(quota_remaining(&account, 1100), None);
+        assert_eq!(quota_remaining(&account, 1100), Some(60.));
+        assert!(quota_snapshot(&account, 1100).primary_window.remaining.is_none());
+        account.quota_error = Some("fixture".into());
+        account.quota.as_mut().unwrap()["rateLimit"]["secondary_window"]["fusionObservedAt"] = serde_json::json!(1600);
+        assert_eq!(quota_remaining(&account, 1700), Some(60.));
+        assert_eq!(quota_snapshot(&account, 1700).updated_at, Some(1600));
         account.quota = None;
         assert_eq!(quota_remaining(&account, 1100), None);
     }
     #[test]
     fn account_source_never_guesses_the_account_for_an_unassigned_or_removed_request() {
-        let account = pool_core::Account { id:"preferred".into(),email:"fixture@example.test".into(),account_id:"fixture".into(),state:"ready".into(),cooldown_until:0,quota:None,quota_error:None };
+        let account = fixture_account("preferred");
         let accounts = vec![account];
-        let scheduling = pool_core::scheduler::SchedulingStatus { recent_business_request: None, policy:Default::default(),preferred_account_id:Some("preferred".into()),current_account_id:Some("previous".into()) };
+        let scheduling = pool_core::scheduler::SchedulingStatus { low_quota_handoff: true, recent_business_request: None, policy:Default::default(),preferred_account_id:Some("preferred".into()),current_account_id:Some("previous".into()) };
         let (chosen, source) = chosen_account(&accounts,None,&scheduling);
         assert_eq!(chosen.unwrap().id,"preferred");
         assert_eq!(source,"preferred");
@@ -678,10 +687,10 @@ mod tests {
     }
     #[test]
     fn quota_details_are_a_numeric_projection_and_keep_expired_values_unknown() {
-        let mut account = pool_core::Account { id:"fixture".into(),email:"fixture@example.test".into(),account_id:"fixture".into(),state:"ready".into(),cooldown_until:0,quota_error:None,
-            quota:Some(serde_json::json!({"updatedAt":1000,"unapproved":"fixture-private-value","rateLimit":{
+        let mut account = fixture_account("fixture");
+        account.quota = Some(serde_json::json!({"updatedAt":1000,"unapproved":"fixture-private-value","rateLimit":{
                 "primary_window":{"used_percent":22,"reset_at":2000,"limit_window_seconds":18000},
-                "secondary_window":{"used_percent":17,"reset_at":3000,"limit_window_seconds":604800}}})) };
+                "secondary_window":{"used_percent":17,"reset_at":3000,"limit_window_seconds":604800}}}));
         let value=serde_json::to_value(quota_snapshot(&account,1100)).unwrap();
         assert_eq!(value["primaryWindow"]["remaining"],78.);
         assert_eq!(value["secondaryWindow"]["remaining"],83.);
