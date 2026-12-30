@@ -1,11 +1,11 @@
 {
-  "version": "1.0.36",
-  "notes": "# Fusion 1.0.36\n\n## 本次重点\n\n- Windows x64 使用轻量安装包。电脑已有兼容 WebView2 时直接安装，缺少时由内置的微软引导程序联网补齐。代理内核和工作台仍随包提供。\n- 「优先使用」新增独立的「低额度接力」开关，默认开启，适用于五种排序。原账号有效余量不超过 5%，且有余量超过 5% 的空闲备用时，满足历史和工具结果条件的下一步可接力。请求日志会显示当时的策略和余量。\n- 修复首次业务额度跨秒上报丢失、短长周期数据互相覆盖、流式额度拒绝因分包漏判，以及额度恢复后仍在等待原冷却时间的问题。已输出、已发出工具调用或执行不明的请求继续受防重放保护。\n- Codex 对话和压缩的本地请求上限提升至 512 MiB。超限提示区分声明长度和已读大小。停止手动测速后，业务仍可复核节点。\n- 账号卡区分「不足 1%」和额度耗尽。旧聊天继续使用各自的账号归属，保留新聊天的手动首选。\n\n隔离测试已用真实 Codex 内核验证同线程换号和工具续轮。日常账号自然耗尽后的接力与应用内覆盖升级仍待实机验收。\n",
-  "pub_date": "2026-12-30T04:15:29.420Z",
+  "version": "1.0.37",
+  "notes": "# Fusion 1.0.37\n\n## 本次重点\n\n- 改进 Codex 同一聊天的额度接力。已完成的工具调用和结果经过核对后，备用账号可在原聊天继续下一步。加密协作消息、账号专属引用及未完成的工具仍归原账号。\n- 修复部分正常结束的工具步骤被当作未完成的问题。取消后执行结果未知时，Fusion 继续阻止同一轮重复执行。请求日志可显示关联请求、已收到的输出和如何继续。\n- 在「请求日志 → 诊断详情」可查看接力限制、工具结果、检查点和备用账号余量。\n- Windows x64 沿用轻量安装包。电脑已有兼容的 WebView2 时直接安装，缺少或过旧时由微软引导程序联网补齐。\n\n已用商店 Codex 内核和本机模拟上游验证 32 步任务在同一轮接力，每个工具操作执行一次。真实订阅自然耗尽和实际应用内更新仍待验收。\n",
+  "pub_date": "2026-12-30T06:21:59.483Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.36/Fusion_1.0.36_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVd1UzdaNTNJeVJjcVJTc2xPMjNCWTZEK1Q4TUtLS1N3UHJXRkZ2U2VpYmJCcXZWemxIbTZTRGVWYzNoeHlzU09abDE0aE9MTHJBZmNWMmZPNWExdndZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjA0MDk3CWZpbGU6RnVzaW9uXzEuMC4zNl94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM2ClJHRGpBK01UOE1FNGttbVExUzNoVjJqVXZ1UStBVkhrdE5seFVnMkViRjc0OVlxSnFqTzZFejJueUtPMUJKdExaOGJXaTZBZ2pnTExZUVFnS2JwTENRPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.37/Fusion_1.0.37_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVJtRXVibVQ3N1pUZ2d1dU9UT1IrVlZIRFh4YVdpQS9kRG56ckFwSnh1QUR4NEVYWnJETWVDcjJYanl4Wml0Ly9CbGlyc0E1c1ZtYitQU2hZdGJUeFFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjExNjQxCWZpbGU6RnVzaW9uXzEuMC4zN194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM3CjdnRjY1NkxadTluVGRZck1mM3cyTlIwL1dQR3pyOTU5S1F4QkQ2aDV0WXl0SzhWVVpaNE5rejFaSnBUN0JCRk1JeEV3UTVBaVlJMzhyVFk4S0hWTkJBPT0K"
     }
   }
 }
