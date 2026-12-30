@@ -1,11 +1,11 @@
 {
-  "version": "1.0.37",
-  "notes": "# Fusion 1.0.37\n\n## 本次重点\n\n- 改进 Codex 同一聊天的额度接力。已完成的工具调用和结果经过核对后，备用账号可在原聊天继续下一步。加密协作消息、账号专属引用及未完成的工具仍归原账号。\n- 修复部分正常结束的工具步骤被当作未完成的问题。取消后执行结果未知时，Fusion 继续阻止同一轮重复执行。请求日志可显示关联请求、已收到的输出和如何继续。\n- 在「请求日志 → 诊断详情」可查看接力限制、工具结果、检查点和备用账号余量。\n- Windows x64 沿用轻量安装包。电脑已有兼容的 WebView2 时直接安装，缺少或过旧时由微软引导程序联网补齐。\n\n已用商店 Codex 内核和本机模拟上游验证 32 步任务在同一轮接力，每个工具操作执行一次。真实订阅自然耗尽和实际应用内更新仍待验收。\n",
-  "pub_date": "2026-12-30T06:21:59.483Z",
+  "version": "1.0.38",
+  "notes": "# Fusion 1.0.38\n\n## 本次重点\n\n- 「连接与设置 → 代理与节点」分别显示基础测速和最近 Codex 请求。收到响应头、首字节及完整终态的情况可在「请求日志 → 诊断详情」核对。\n- 内置代理自动模式下，同一节点在 5 分钟内连续出现 3 次业务传输故障时，后续请求优先使用同一订阅中通过复核的备用节点。固定节点按原选择工作，进行中的请求保留原出口。\n- 修复备用节点重复测速、冷却后无法复核、批量检测失去优先顺序。测速进度按当前批次计算，停止测速后业务和后台复核继续运行。订阅导入会提示所需代理，失败时保留原订阅。\n- 挂件显示有空闲并发且余量有效的账号汇总、空闲备用数和最近请求的接力限制。请求日志可提示所选对话绑定已过期或原账号已移除。\n\n## 注意事项\n\n轻量安装包适用于 Windows 10 / 11 x64。缺少兼容 WebView2 时由微软引导程序联网安装。真实订阅遇到自然断流后的恢复、Windows 覆盖安装和应用内更新仍待实机验收。\n",
+  "pub_date": "2026-12-30T09:35:09.408Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.37/Fusion_1.0.37_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTVJtRXVibVQ3N1pUZ2d1dU9UT1IrVlZIRFh4YVdpQS9kRG56ckFwSnh1QUR4NEVYWnJETWVDcjJYanl4Wml0Ly9CbGlyc0E1c1ZtYitQU2hZdGJUeFFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjExNjQxCWZpbGU6RnVzaW9uXzEuMC4zN194NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM3CjdnRjY1NkxadTluVGRZck1mM3cyTlIwL1dQR3pyOTU5S1F4QkQ2aDV0WXl0SzhWVVpaNE5rejFaSnBUN0JCRk1JeEV3UTVBaVlJMzhyVFk4S0hWTkJBPT0K"
+      "url": "https://github.com/Echolzt17/Fusion/releases/download/v1.0.38/Fusion_1.0.38_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUVHI0K09JYXYrTWYzdEZSQTU4WGliM2Q0UVlRL2IwZFlZakJzR2JWUTBTdGNNR3NUcWsrSko1T3prUnpFemwvRC85QmRCWG5ZTDNuVDNwMURtdmhLOUtsUDBHUXlpVmdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjIzMjAwCWZpbGU6RnVzaW9uXzEuMC4zOF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4wLjM4CmQ4WkpTVURpNHUySTZDeVVZK3pDSWx0UnRUT0kxaTRvQ21LeDFQZ1BJQUE0U1JqdThORDgrUFV1Skh2bnJpQWN4VnpoVWxjbHRTZCtNWGl1YTlXRUJRPT0K"
     }
   }
 }
