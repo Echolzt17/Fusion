@@ -13,8 +13,7 @@ ManifestDPIAwareness PerMonitorV2
   SetCompress off
 !else
   ; Set the compression algorithm. We default to LZMA.
-  ; Independent file blocks let an existing-runtime install skip the 205 MiB payload.
-  ; Solid compression would still scan that payload when extracting later application files.
+  ; Independent file blocks let a compatible system skip extracting the WebView2 installer.
   SetCompressor "{{compression}}"
 !endif
 

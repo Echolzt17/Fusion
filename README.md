@@ -6,13 +6,15 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.35 · Windows 10 / 11 x64**
+**当前版本：1.0.36 · Windows 10 / 11 x64**
 
-[下载 v1.0.35 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.35/Fusion_1.0.35_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.35) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.36 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.36/Fusion_1.0.36_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.36) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
 
-## v1.0.35 Codex 额度与接力修复
+## v1.0.36 轻量安装与 Codex 额度修复
+
+Windows x64 安装包随附微软 WebView2 引导程序。已有兼容运行时的电脑直接安装，缺少时联网补齐。
 
 在「账号控制台 → 优先使用」里，五种排序策略都可单独开关「低额度接力」。默认开启，已有配置缺少该选项时也按开启处理。原账号有效余量不超过 5%，且有余量超过 5% 的空闲备用账号时，下一次符合条件的请求可交给备用账号。关闭后仍会在原账号耗尽或不可用时尝试接力。手动首选只影响新聊天，旧聊天不会改写这个偏好。
 
@@ -93,7 +95,7 @@ Fusion 是面向 Windows 本机 Codex 桌面客户端的账号池工具。添加
 
 ## 安装与使用
 
-1. 下载 [Releases 中的安装包](https://github.com/Echolzt17/Fusion/releases)。Windows 10 / 11 x64 使用同一个安装包，包含 WebView2 离线依赖；登录和请求仍需联网。
+1. 下载 [Releases 中的安装包](https://github.com/Echolzt17/Fusion/releases)。Windows 10 / 11 x64 使用同一个轻量安装包。缺少兼容 WebView2 时，安装器会联网补齐。
 2. 保持 Codex 桌面自身已登录。在 Fusion 中点击“添加账号”，通过浏览器完成授权。Fusion 授权与 Codex 自身登录分别维护。
 3. 完成当前任务并保存未发送输入，点击“启动账号池”。软件检查客户端并配置接入，已有客户端完整退出后再打开，未运行时打开一次；随后新建聊天使用账号池。
 4. 点击“关闭账号池”或从托盘退出时，软件恢复原接入、排空池内请求并完整退出 Codex，完成后保持 Codex 关闭。关闭主窗口仅隐藏到托盘，账号池继续运行。

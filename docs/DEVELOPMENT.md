@@ -92,7 +92,7 @@ cargo test -p pool-core synthetic_large_history_scan_measurement -- --ignored --
 
 ## 6. 安装包与签名发布
 
-普通开发无需运行签名初始化或发布流程。`npm run build` 调用 `scripts/build-signed.ps1`，构建 Windows x64 NSIS 签名安装包；首次还会下载所需打包工具与 WebView2 离线依赖。
+普通开发无需运行签名初始化或发布流程。`npm run build` 调用 `scripts/build-signed.ps1`，构建 Windows x64 NSIS 签名安装包；首次构建会下载所需打包工具和微软 WebView2 引导程序。
 
 延续现有 Fusion 更新线时，维护机必须通过项目外的受控渠道恢复**与仓库内更新公钥匹配的原签名材料**。原机的 DPAPI 文件不能直接作为另一 Windows 用户的便携恢复材料；应使用既有离线备份恢复流程。不要在新电脑生成替代密钥、修改嵌入公钥或关闭验签来绕过缺失材料。
 

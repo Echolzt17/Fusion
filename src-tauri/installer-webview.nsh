@@ -1,4 +1,4 @@
-; Fusion's single offline dependency path, shared by the production installer and isolated tests.
+; Shared WebView2 readiness check for the lightweight and offline packages.
 !ifndef FUSION_WEBVIEW_INCLUDED
 !define FUSION_WEBVIEW_INCLUDED
 
@@ -17,18 +17,27 @@
   ${If} $R0 != 0
     InitPluginsDir
     ; Unique NSIS private directory, never a predictable shared TEMP executable.
-    File "/oname=$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
-    DetailPrint "正在离线补齐 WebView2 运行环境（可能需要几分钟）…"
+    !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+      !define FUSION_WEBVIEW_SETUP "MicrosoftEdgeWebview2Setup.exe"
+      File "/oname=$PLUGINSDIR\${FUSION_WEBVIEW_SETUP}" "${WEBVIEW2BOOTSTRAPPERPATH}"
+      DetailPrint "正在联网补齐 WebView2 运行环境（可能需要几分钟）…"
+    !else if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+      !define FUSION_WEBVIEW_SETUP "MicrosoftEdgeWebView2RuntimeInstaller.exe"
+      File "/oname=$PLUGINSDIR\${FUSION_WEBVIEW_SETUP}" "${WEBVIEW2INSTALLERPATH}"
+      DetailPrint "正在离线补齐 WebView2 运行环境（可能需要几分钟）…"
+    !else
+      !error "Unsupported Fusion WebView2 installation mode"
+    !endif
     ClearErrors
-    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe" /silent /install' $1
+    ExecWait '"$PLUGINSDIR\${FUSION_WEBVIEW_SETUP}" /silent /install' $1
+    !undef FUSION_WEBVIEW_SETUP
     ${If} ${Errors}
       StrCpy $1 "无法启动安装程序"
       Goto fusion_webview_failed
     ${EndIf}
     ${If} $1 = 3010
       SetRebootFlag true
-    ; Microsoft winget manifest for this exact runtime lists these success codes.
-    ; They never bypass the real Loader check below.
+    ; Known WebView2 installer statuses still require the Loader check below.
     ${ElseIf} $1 == -2147219416
     ${OrIf} $1 == -2147219187
       DetailPrint "WebView2 返回可接受状态，正在重新检查可用性…"
@@ -46,7 +55,11 @@
   Goto fusion_webview_ready
   fusion_webview_failed:
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "WebView2 离线安装未完成：$1。Fusion 尚未完成安装，请处理依赖后重试。"
+    !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+      MessageBox MB_OK|MB_ICONSTOP "WebView2 运行环境未就绪（$1）。请确认已联网，或从微软安装 WebView2 Runtime 后重试。"
+    !else
+      MessageBox MB_OK|MB_ICONSTOP "WebView2 离线安装未完成（$1）。请处理依赖后重试。"
+    !endif
     SetErrorLevel 3
     Abort
   fusion_webview_ready:
