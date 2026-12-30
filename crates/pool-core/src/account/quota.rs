@@ -17,6 +17,9 @@ fn due(last: Option<i64>, at: i64) -> bool {
 }
 
 const WINDOWS: [&str; 2] = ["primary_window", "secondary_window"];
+// Independently sampled reset timestamps may differ by a few seconds.
+// Keep the original deadline so successive readings cannot drift the window.
+const RESET_TOLERANCE_SECS: u64 = 5;
 
 /// Older query snapshots only held updatedAt. Older business windows already
 /// had their own observation time, even when a separate quota query failed.
@@ -43,7 +46,7 @@ fn merge_window(
 ) -> bool {
     let Some(used) = used_percent(incoming) else { return false };
     let observed = observed_ms / 1000;
-    let reset = incoming["reset_at"].as_i64();
+    let mut reset = incoming["reset_at"].as_i64();
     if (!incoming["reset_at"].is_null() && reset.is_none()) || reset.is_some_and(|r| r <= observed) {
         return false;
     }
@@ -51,6 +54,16 @@ fn merge_window(
         let old_reset = previous["reset_at"].as_i64();
         let old_ms = previous["fusionObservedAtMs"].as_i64()
             .or_else(|| previous["fusionObservedAt"].as_i64()?.checked_mul(1000)).unwrap_or(0);
+        if let (Some(old), Some(next)) = (old_reset, reset) {
+            let same_duration = match (previous["limit_window_seconds"].as_i64(),
+                                       incoming["limit_window_seconds"].as_i64()) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            if old > observed && same_duration && old.abs_diff(next) <= RESET_TOLERANCE_SECS {
+                reset = Some(old);
+            }
+        }
         if old_reset.is_some_and(|r| r > observed) && reset < old_reset {
             return false;
         }
@@ -238,9 +251,19 @@ impl Accounts {
             if let Some(pending) = &state.pending {
                 pending.clone()
             } else {
-                let last = state
-                    .last_attempt
-                    .or_else(|| account.quota.as_ref()?.get("updatedAt")?.as_i64());
+                let last = state.last_attempt.or_else(|| {
+                    // A recent lookup may have left the old numeric windows
+                    // untouched. Recheck those at startup, once per interval.
+                    let quota = account.quota.as_ref()?;
+                    let mut last = quota.get("updatedAt")?.as_i64()?;
+                    for key in WINDOWS {
+                        let window = &quota["rateLimit"][key];
+                        if let Some(at) = window["fusionObservedAt"].as_i64() {
+                            last = last.min(at);
+                        }
+                    }
+                    Some(last)
+                });
                 if !force && !due(last, now()) {
                     return Ok(());
                 }

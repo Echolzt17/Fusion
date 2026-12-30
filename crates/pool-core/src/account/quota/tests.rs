@@ -73,6 +73,16 @@ async fn quota_scan_discovers_accounts_skips_fresh_and_manual_resets_due_time() 
     accounts.refresh_due_quotas().await.unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 3);
     assert!(accounts.store.account("new").unwrap().quota.is_some());
+    add(&accounts, "stale-window");
+    let mut stale = accounts.store.account("stale-window").unwrap();
+    stale.quota = Some(json!({"updatedAt":now(),"rateLimit":{
+        "primary_window":{"used_percent":8,"fusionObservedAt":now()-7200}
+    }}));
+    accounts.store.save_account(&stale).unwrap();
+    accounts.refresh_due_quotas().await.unwrap();
+    accounts.refresh_due_quotas().await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(crate::scheduler::remaining(&accounts.store.account("stale-window").unwrap()), Some(75.0));
     server.abort();
 }
 
@@ -339,6 +349,58 @@ async fn older_query_cannot_replace_newer_business_window_or_clear_its_cooldown(
     assert!(saved.quota_cooldown.is_some());
     assert_eq!(crate::scheduler::remaining(&saved), Some(0.0));
     server.abort();
+}
+
+#[test]
+fn query_reset_rounding_updates_weekly_quota_without_reopening_exhaustion() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let mut account = accounts.store.account("a").unwrap();
+    let at = now();
+    let reset = at + 5 * 86400;
+    account.quota = Some(
+        json!({"updatedAt":at-10, "fusionFlagsAt":at-7200,"rateLimit":{
+            "primary_window":{"used_percent":8, "reset_at":reset, "limit_window_seconds":604800,
+                "fusionObservedAt":at-7200, "fusionSource":"query"},"secondary_window":null
+        }}),
+    );
+    assert_eq!(crate::scheduler::remaining(&account), None);
+    let read = |account: &mut Account, used: u32, delta: i64, ms: i64| {
+        let query = Query {
+            baseline: account.quota.clone(),
+            started_ms: at * 1000 + ms,
+            observed_ms: at * 1000 + ms + 1,
+            value: json!({"rateLimit":{"primary_window":{"used_percent":used,
+                "reset_at":reset+delta,"limit_window_seconds":604800},
+                "secondary_window":null, "allowed":used<100, "limit_reached":used==100}}),
+        };
+        apply_query(account, &query);
+    };
+    read(&mut account, 8, -1, 1);
+    assert_eq!(crate::scheduler::remaining(&account), Some(92.0));
+    read(&mut account, 29, -1, 10);
+    assert_eq!(crate::scheduler::remaining(&account), Some(71.0));
+    let window = |used, delta| {
+        json!({"primary_window":{"used_percent":used,
+        "reset_at":reset+delta, "limit_window_seconds":604800}})
+    };
+    assert!(save_business_windows(
+        &mut account,
+        &window(100, -1i64),
+        at * 1000 + 20,
+        at * 1000 + 21
+    ));
+    read(&mut account, 29, 1, 30);
+    assert_eq!(crate::scheduler::remaining(&account), Some(0.0));
+    let q = account.quota.as_ref().unwrap();
+    assert_eq!(q["rateLimit"]["primary_window"]["reset_at"], reset);
+    assert_eq!(q["rateLimit"]["limit_reached"], true);
+    assert!(!save_business_windows(
+        &mut account,
+        &window(99, -120),
+        at * 1000 + 40,
+        at * 1000 + 41
+    ));
 }
 
 #[test]

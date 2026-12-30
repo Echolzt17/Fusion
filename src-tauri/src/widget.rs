@@ -551,9 +551,11 @@ struct QuotaSnapshot {
 fn quota_snapshot(account: &pool_core::Account, now: i64) -> QuotaSnapshot {
     let quota = account.quota.as_ref();
     let updated_at = quota.and_then(|q| {
-        [q["updatedAt"].as_i64(), q["rateLimit"]["primary_window"]["fusionObservedAt"].as_i64(),
-            q["rateLimit"]["secondary_window"]["fusionObservedAt"].as_i64()]
-            .into_iter().flatten().filter(|at| *at > 0 && *at <= now).max()
+        ["primary_window", "secondary_window"].into_iter().filter_map(|key| {
+            let window = &q["rateLimit"][key];
+            window["used_percent"].as_f64().filter(|used| (0.0..=100.0).contains(used))?;
+            window["fusionObservedAt"].as_i64().or_else(|| q["updatedAt"].as_i64())
+        }).filter(|at| *at > 0 && *at <= now).max()
     });
     let window = |key: &str| {
         let value = quota.map(|q| &q["rateLimit"][key]);
@@ -722,6 +724,24 @@ mod tests {
         recent.account=Some("preferred".into());
         let (chosen, source) = chosen_account(&accounts,Some(&recent),&scheduling);
         assert_eq!(chosen.unwrap().id,"preferred");assert_eq!(source,"recent_request");
+    }
+    #[test]
+    fn a_recent_lookup_cannot_relabel_a_stale_quota_number() {
+        let mut account = fixture_account("fixture");
+        account.quota = Some(serde_json::json!({"updatedAt":2900,"rateLimit":{
+            "primary_window":{"used_percent":8,"reset_at":9000,"fusionObservedAt":1000,"fusionSource":"query"},
+            "secondary_window":null
+        }}));
+        let old = quota_snapshot(&account, 3000);
+        assert_eq!(old.updated_at, Some(1000));
+        assert_eq!(old.state, "stale");
+        assert_eq!(old.primary_window.remaining, None);
+        account.quota.as_mut().unwrap()["rateLimit"]["primary_window"] = serde_json::json!({
+            "used_percent":29,"reset_at":9000,"fusionObservedAt":2999,"fusionSource":"business"
+        });
+        let fresh = quota_snapshot(&account, 3000);
+        assert_eq!(fresh.updated_at, Some(2999));
+        assert_eq!(fresh.primary_window.remaining, Some(71.0));
     }
     #[test]
     fn quota_details_are_a_numeric_projection_and_keep_expired_values_unknown() {

@@ -215,15 +215,23 @@ mod tests {
     }
 }
 
+fn step_digest(turn: &str) -> String {
+    let key = super::binding_key("responses-step/v1", turn);
+    key.split_once(':').unwrap().1.to_owned()
+}
+
+pub(super) fn step_pending(ctx: &Context, turn: &str) -> Result<bool> {
+    ctx.accounts.store.has_step_claim(&step_digest(turn))
+}
+
 /// A distinct durable reservation for a native turn whose last model step
 /// can have executed. A modified body cannot bypass this reservation.
 pub(super) fn claim_turn_step(a: &mut super::Audit, chat: &str, turn: &str) -> Result<NativeReplayClaim> {
-    let digest = super::binding_key("responses-step/v1", turn);
-    let digest = digest.split_once(':').unwrap().1;
+    let digest = step_digest(turn);
     let store = &a.ctx.accounts.store;
-    let result = store.claim_step(digest, &a.id);
+    let result = store.claim_step(&digest, &a.id);
     if result.as_ref().is_err_and(|e| e == crate::storage::replay_guard::ALREADY_CLAIMED) {
-        if let Some(prior) = store.prior_step(digest, chat) {
+        if let Some(prior) = store.prior_step(&digest, chat) {
             a.diagnostic.continuity.get_or_insert_with(Default::default).prior = Some(prior);
         }
     }

@@ -28,6 +28,22 @@ export function remainingQuota(window?: WindowQuota): number | null {
   return typeof used === 'number' && used >= 0 && used <= 100 ? 100 - used : null;
 }
 
+// A successful query can omit a window or race a newer business sample.
+// Prefer the actual observation time over the last account lookup.
+export function quotaObservation(account: Account) {
+  const quota = account.quota;
+  if (!quota) return null;
+  const windows = [quota.rateLimit?.primary_window, quota.rateLimit?.secondary_window]
+    .filter((window): window is WindowQuota => remainingQuota(window) != null);
+  const times = windows.map(window => window.fusionObservedAt ?? quota.updatedAt)
+    .filter(at => Number.isFinite(at) && at > 0 && at <= Date.now() / 1000);
+  if (!times.length) return null;
+  return {
+    updatedAt: Math.max(...times),
+    stale: windows.every(window => quotaWindowStale(account, window)),
+  };
+}
+
 export function quotaPercent(value: number, compact = false): string {
   if (value > 0 && value < 1) return compact ? '<1%' : '不足 1%';
   if (value > 5 && value < 5.05) return '>5%';

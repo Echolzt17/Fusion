@@ -36,7 +36,7 @@ async fn forward(ctx: Context, h: HeaderMap, v: Value, edit: bool, tracking: Req
             "图片编辑需要 1—5 张参考图",
         );
     }
-    let _turn = match guard_turn(&mut audit, &h, &v) {
+    let mut turn = match guard_turn(&mut audit, &h, &v).await {
         Ok(turn) => turn,
         Err(response) => return *response,
     };
@@ -56,6 +56,7 @@ async fn forward(ctx: Context, h: HeaderMap, v: Value, edit: bool, tracking: Req
     };
     drop(v);
     audit.phase("catalog_headers");
+    audit.quota_dispatched_at_ms = chrono::Utc::now().timestamp_millis();
     let response = match audit.send(req, IMAGE_TIMEOUT, &mut false).await {
         Ok(r) => r,
         Err(e) => return audit.network_error(e),
@@ -99,6 +100,16 @@ async fn forward(ctx: Context, h: HeaderMap, v: Value, edit: bool, tracking: Req
         return audit.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
     }
     audit.usage = crate::usage::TokenUsage::from_response(&value);
+    // Image-specific meters and token counts are not subscription percentages.
+    // Only use a complete, explicitly identified Codex window for this account.
+    if headers.get("x-codex-active-limit").is_some() {
+        if let Some(snapshot) = business_quota::Snapshot::from_headers(&headers) {
+            business_quota::save(&audit, &lease, snapshot).await;
+        }
+    }
+    if let Some(turn) = &mut turn {
+        turn.confirm(&lease.account.id);
+    }
     audit.success();
     // Only success evidence is retained, never image bytes or prompt text.
     crate::compatibility::record_image_success(&audit.ctx.accounts.store);

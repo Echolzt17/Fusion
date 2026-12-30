@@ -18,7 +18,6 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -38,6 +37,8 @@ mod collaboration;
 mod response_admission;
 mod business_quota;
 mod replay_guard;
+mod dispatch;
+use dispatch::{guard_turn, ActiveTurns, TurnDispatch};
 #[cfg(test)]
 mod image_tests;
 mod images;
@@ -80,7 +81,7 @@ struct Context {
     key: String,
     upstream: String,
     cancel: CancellationToken,
-    dispatching_turns: Arc<std::sync::Mutex<HashSet<String>>>,
+    dispatching_turns: Arc<std::sync::Mutex<ActiveTurns>>,
     checkpoints: Arc<std::sync::Mutex<checkpoint::Checkpoints>>,
 }
 struct Running {
@@ -838,40 +839,6 @@ fn native_claim(a: &mut Audit, h: &HeaderMap, v: &Value)
 fn release_claim(ctx: &Context, claim: Option<&ReplayReservation>) {
     if let Some(claim) = claim { let _ = replay_guard::release(ctx, &claim.claim); }
 }
-struct TurnDispatch {
-    active: Arc<std::sync::Mutex<HashSet<String>>>,
-    key: String,
-    chat: Option<String>,
-}
-impl Drop for TurnDispatch {
-    fn drop(&mut self) {
-        let mut active = self.active.lock().unwrap();
-        active.remove(&self.key);
-        if let Some(chat) = &self.chat { active.remove(chat); }
-    }
-}
-fn guard_turn(a: &mut Audit, h: &HeaderMap, v: &Value)
-    -> std::result::Result<Option<TurnDispatch>, Box<Response>>
-{
-    if !authorized(&a.ctx, h) {
-        return Err(Box::new(a.error(StatusCode::UNAUTHORIZED, "invalid_local_key", "本地接入密钥无效，请检查 Codex provider 配置")));
-    }
-    let ids = continuity::identities(h, v)
-        .map_err(|e| Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable", &e)))?;
-    let chat = (a.operation == "responses").then(|| ids.iter()
-        .find(|key| !key.starts_with("turn:")).cloned()).flatten();
-    let Some(key) = ids.into_iter().find(|key| key.starts_with("turn:")) else { return Ok(None); };
-    let active = a.ctx.dispatching_turns.clone();
-    let mut pending = active.lock().unwrap();
-    if pending.contains(&key) || chat.as_ref().is_some_and(|chat| pending.contains(chat)) {
-        return Err(Box::new(a.error(StatusCode::CONFLICT, "continuity_unavailable",
-            "同一轮次已有请求正在派发，本次未发送上游")));
-    }
-    pending.insert(key.clone());
-    pending.extend(chat.iter().cloned());
-    drop(pending);
-    Ok(Some(TurnDispatch { active, key, chat }))
-}
 struct ChatRouting {
     keys: Vec<String>,
     preferred: Option<String>,
@@ -916,6 +883,9 @@ impl ResponseStep {
         a.advice = "上游已确认该步骤完成，客户端取消接收。请核对结果，未自动重放".into();
         if let Some(snapshot) = obs.quota.take() {
             business_quota::save(a, lease, snapshot).await;
+        }
+        if obs.tool_call_observed {
+            if let Some(turn) = &mut self._guard { turn.confirm(account); }
         }
         a.success();
         Ok(())
@@ -1013,7 +983,8 @@ async fn prepare_routed(
     let selection_deadline = tokio::time::Instant::now()
         + crate::scheduler::REQUEST_QUEUE_WAIT.saturating_sub(a.start.elapsed());
     let (lease, token) = loop {
-        a.phase("catalog_queue");
+        // A native image may already be queued at the turn boundary.
+        if a.phase_name != "catalog_queue" { a.phase("catalog_queue"); }
         let tracking = a.tracking.clone();
         let excluded_accounts = a.excluded_accounts.clone();
         let acquire = async {
@@ -1026,14 +997,22 @@ async fn prepare_routed(
                     }
                 }).await
             } else {
-                scheduler.acquire_observed(pin.as_deref(), image, move |phase| {
+                let selection = scheduler.acquire_observed(pin.as_deref(), image, move |phase| {
                     if let Some(request) = &tracking {
                         request.phase(match phase {
                             QueuePhase::Capacity => "queued",
                             QueuePhase::Cooldown => "cooldown",
                         });
                     }
-                }).await
+                });
+                if image {
+                    // Waiting for this turn and waiting for capacity share one queue budget.
+                    tokio::time::timeout_at(selection_deadline, selection).await.unwrap_or_else(|_| {
+                        Err("图片请求排队超时，本次请求未发送上游，请等待当前任务完成".into())
+                    })
+                } else {
+                    selection.await
+                }
             }
         };
         let lease = tokio::select! {
@@ -1402,7 +1381,7 @@ async fn catalog_tracked(ctx: Context, h: HeaderMap, query: Option<String>, prog
     }
 }
 async fn catalog_inner(a: &mut Audit, h: &HeaderMap, version: Option<String>) -> Response {
-    let turn = match guard_turn(a, h, &Value::Null) { Ok(turn) => turn, Err(response) => return *response };
+    let turn = match guard_turn(a, h, &Value::Null).await { Ok(turn) => turn, Err(response) => return *response };
     let (lease, t) = match prepare(a, h, &Value::Null).await {
         Ok(v) => v,
         Err(r) => return *r,
@@ -1459,7 +1438,7 @@ async fn catalog_inner(a: &mut Audit, h: &HeaderMap, version: Option<String>) ->
 async fn compact(State(ctx): State<Context>, mut h: HeaderMap, tracking: RequestTracking, Json(mut v): Json<Value>) -> Response {
     let mut a = Audit::tracked(ctx, "compact", tracking);
     let mut replay = match native_claim(&mut a, &h, &v) { Ok(claim) => claim, Err(response) => return *response };
-    let _turn = match guard_turn(&mut a, &h, &v) { Ok(turn) => turn, Err(response) => return *response };
+    let _turn = match guard_turn(&mut a, &h, &v).await { Ok(turn) => turn, Err(response) => return *response };
     if let Err(e) = portable::sanitize_rolled_history(&a.ctx, &mut h, &mut v) {
         release_claim(&a.ctx, replay.as_ref());
         return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
@@ -1715,7 +1694,7 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
     let checkpoint_ids = checkpoint::identities(&h, &v);
     a.conversation_key = checkpoint_ids.as_ref().map(|(chat, _)| chat.clone());
     let mut replay = match native_claim(&mut a, &h, &v) { Ok(claim) => claim, Err(response) => return *response };
-    let turn = match guard_turn(&mut a, &h, &v) { Ok(turn) => turn, Err(response) => return *response };
+    let turn = match guard_turn(&mut a, &h, &v).await { Ok(turn) => turn, Err(response) => return *response };
     let reservation = if let Some((chat, turn)) = &checkpoint_ids {
         match replay_guard::claim_turn_step(&mut a, chat, turn) {
             Ok(claim) => Some(ReplayReservation { ctx: a.ctx.clone(), claim, dispatched: false }),

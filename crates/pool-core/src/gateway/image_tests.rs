@@ -6,6 +6,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires explicitly selected installed engine; uses isolated home and fake upstream only"]
 async fn native_engine_through_real_gateway() {
+    run_native_images(Duration::ZERO).await;
+    run_native_images(Duration::from_millis(950)).await;
+}
+
+async fn run_native_images(terminal_delay: Duration) {
     let engine = std::env::var("FUSION_NATIVE_ENGINE")
         .expect("set FUSION_NATIVE_ENGINE to the verified desktop engine");
     let (_d, a) = fixture();
@@ -26,7 +31,19 @@ async fn native_engine_through_real_gateway() {
           json!({"type":"response.output_item.added","output_index":0,"item":item}),
           json!({"type":"response.output_item.done","output_index":0,"item":item}),
           json!({"type":"response.completed","response":{"id":format!("resp-{n}"),"object":"response","status":"completed","output":[item],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}})];
-        ([("content-type","text/event-stream")],events.iter().map(|e|format!("event: {}\ndata: {e}\n\n",e["type"].as_str().unwrap())).collect::<String>())
+        // The desktop can invoke the image tool before response.completed.
+        // Separate the terminal event beyond the ordinary tool tail buffer.
+        let frames = events.map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()));
+        let stream = async_stream::stream! {
+            if n < 2 && !terminal_delay.is_zero() {
+                yield Ok::<_, std::io::Error>(Bytes::from(frames[..3].concat()));
+                tokio::time::sleep(terminal_delay).await;
+                yield Ok(Bytes::from(frames[3].clone()));
+            } else {
+                yield Ok(Bytes::from(frames.concat()));
+            }
+        };
+        ([("content-type", "text/event-stream")], Body::from_stream(stream))
       }}));
     let image_handler = move |h: HeaderMap, Json(v): Json<Value>| {
         let p = p.clone();
@@ -64,6 +81,10 @@ async fn native_engine_through_real_gateway() {
     })
     .await
     .unwrap();
+    let logs = c.accounts.store.logs().unwrap();
+    for log in logs.iter().filter(|log| log.operation.starts_with("image_")) {
+        assert_eq!(log.status, "success", "{}: {}", log.operation, log.advice);
+    }
     assert!(
         output.status.success(),
         "{}",
@@ -72,16 +93,9 @@ async fn native_engine_through_real_gateway() {
     assert_eq!(models.load(Ordering::SeqCst), 3);
     assert_eq!(pictures.load(Ordering::SeqCst), 2);
     assert!(!c.scheduler.is_active("a"));
-    assert_eq!(
-        c.accounts
-            .store
-            .logs()
-            .unwrap()
-            .iter()
-            .filter(|l| l.operation.starts_with("image_") && l.status == "success")
-            .count(),
-        2
-    );
+    for operation in ["image_generate", "image_edit"] {
+        assert_eq!(logs.iter().filter(|l| l.operation == operation).count(), 1);
+    }
     gw.abort();
     up.abort();
 }
@@ -92,6 +106,280 @@ fn metadata(thread: &str, turn: &str) -> String {
 fn image() -> Value {
     json!({"created":1,"background":"transparent","output_format":"png","data":[{"b64_json":"Zml4dHVyZQ==","generation_id":"gen-fixture"}],"usage":{"input_tokens":9,"output_tokens":11,"total_tokens":20}})
 }
+
+#[tokio::test(start_paused = true)]
+async fn native_image_wait_is_bounded_and_requires_the_confirmed_owner() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    add(&accounts, "b");
+    let c = ctx(accounts.clone(), "http://127.0.0.1:1".into());
+    accounts
+        .store
+        .bind(&binding_key("turn", "turn"), "a")
+        .unwrap();
+    let mut h = HeaderMap::new();
+    h.insert("authorization", "Bearer test-key".parse().unwrap());
+    h.insert(
+        "x-codex-turn-metadata",
+        metadata("chat", "turn").parse().unwrap(),
+    );
+    let mut native = h.clone();
+    native.insert("x-codex-image-turn-id", "turn".parse().unwrap());
+    let mut model = Audit::new(c.clone(), "responses");
+    let mut guard = guard_turn(&mut model, &h, &Value::Null)
+        .await
+        .unwrap()
+        .unwrap();
+    // Neither a second model dispatch nor an unmarked image may join a turn.
+    for operation in ["responses", "compact", "image_edit"] {
+        let mut other = Audit::new(c.clone(), operation);
+        assert!(matches!(guard_turn(&mut other, &h, &Value::Null).await,
+            Err(r) if r.status() == StatusCode::CONFLICT));
+    }
+    let mut timed = Audit::new(c.clone(), "image_generate");
+    let start = tokio::time::Instant::now();
+    assert!(
+        matches!(guard_turn(&mut timed, &native, &Value::Null).await,
+        Err(r) if r.status() == StatusCode::CONFLICT)
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(15));
+    assert!(timed.advice.contains("超时"));
+    let mut waiting = Audit::new(c.clone(), "image_generate");
+    let future = guard_turn(&mut waiting, &native, &Value::Null);
+    tokio::pin!(future);
+    assert!(futures_util::poll!(&mut future).is_pending());
+    guard.confirm("b");
+    drop(guard);
+    assert!(matches!(future.await, Err(r) if r.status() == StatusCode::CONFLICT));
+    assert_eq!(
+        accounts
+            .store
+            .binding(&binding_key("turn", "turn"))
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
+    assert!(!c.scheduler.is_active("a") && !c.scheduler.is_active("b"));
+    let mut next = Audit::new(c.clone(), "image_generate");
+    assert!(guard_turn(&mut next, &native, &Value::Null).await.is_ok());
+}
+
+async fn queued_images(c: &Context, count: usize) -> Vec<String> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let pending: Vec<_> = c
+                .requests
+                .snapshot()
+                .into_iter()
+                .filter(|r| r.operation.starts_with("image_") && r.phase == "queued")
+                .map(|r| r.id)
+                .collect();
+            if pending.len() == count {
+                return pending;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("native images waiting for this turn")
+}
+
+#[tokio::test]
+async fn native_images_wait_for_model_completion_and_serialize_without_replay() {
+    for success in [true, false] {
+        let (_dir, a) = fixture();
+        add(&a, "a");
+        add(&a, "b");
+        let finish = Arc::new(tokio::sync::Notify::new());
+        let gate = finish.clone();
+        let model = move || {
+            let gate = gate.clone();
+            async move {
+                let output = json!({"type":"function_call","name":"imagegen","namespace":"image_gen",
+                    "call_id":"call-image","arguments":"{}"});
+                let stream = async_stream::stream! {
+                    let done = json!({"type":"response.output_item.done","output_index":0,"item":output});
+                    yield Ok::<_,std::io::Error>(Bytes::from(format!("data: {done}\n\n")));
+                    gate.notified().await;
+                    let terminal = if success {
+                        json!({"type":"response.completed","response":{"status":"completed","output":[output]}})
+                    } else {
+                        json!({"type":"response.failed","response":{"status":"failed"}})
+                    };
+                    yield Ok(Bytes::from(format!("data: {terminal}\n\n")));
+                };
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hit = calls.clone();
+        let first_image = Arc::new(tokio::sync::Notify::new());
+        let release = first_image.clone();
+        let handler = move |h: HeaderMap| {
+            let (hit, release) = (hit.clone(), release.clone());
+            async move {
+                assert_eq!(h["chatgpt-account-id"], "chatgpt-a");
+                if hit.fetch_add(1, Ordering::SeqCst) == 0 {
+                    release.notified().await;
+                }
+                Json(image())
+            }
+        };
+        let (upstream, up) = serve(
+            Router::new()
+                .route("/responses", post(model))
+                .route("/images/generations", post(handler.clone()))
+                .route("/images/edits", post(handler)),
+        )
+        .await;
+        let c = ctx(a.clone(), upstream);
+        c.scheduler.select_account(Some("a".into())).unwrap();
+        let (base, gw) = serve(router(c.clone())).await;
+        let post = |path: &str| {
+            a.local_http
+                .post(format!("{base}/v1/{path}"))
+                .bearer_auth("test-key")
+                .header("x-codex-turn-metadata", metadata("chat", "turn"))
+        };
+        let mut response = post("responses")
+            .json(&json!({"input":"fixture","stream":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.chunk().await.unwrap().is_some());
+        c.scheduler.select_account(Some("b".into())).unwrap();
+        let generate = || {
+            post("images/generations")
+                .header("x-codex-image-turn-id", "turn")
+                .json(&json!({"prompt":"fixture"}))
+                .send()
+        };
+        let edit = || {
+            post("images/edits").header("x-codex-image-turn-id","turn")
+            .json(&json!({"prompt":"fixture edit","images":[{"image_url":"data:image/png;base64,AA=="}]})).send()
+        };
+        let cancelled = tokio::spawn(generate());
+        let pending = queued_images(&c, 1).await;
+        c.requests.cancel(&pending[0]).await.unwrap();
+        assert_eq!(cancelled.await.unwrap().unwrap().status().as_u16(), 499);
+        let first = tokio::spawn(generate());
+        let second = tokio::spawn(edit());
+        queued_images(&c, 2).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        finish.notify_one();
+        response.bytes().await.unwrap();
+        if success {
+            queued_images(&c, 1).await;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while calls.load(Ordering::SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            first_image.notify_one();
+        }
+        for task in [first, second] {
+            let r = tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                r.status(),
+                if success {
+                    StatusCode::OK
+                } else {
+                    StatusCode::CONFLICT
+                }
+            );
+            if success {
+                assert_eq!(r.json::<Value>().await.unwrap(), image());
+            }
+        }
+        if !success {
+            // A late invocation must not use a provisional turn owner, either.
+            assert_eq!(generate().await.unwrap().status(), StatusCode::CONFLICT);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), if success { 2 } else { 0 });
+        assert!(!c.scheduler.is_active("a") && !c.scheduler.is_active("b"));
+        let logs = a.store.logs().unwrap();
+        let sent: Vec<_> = logs
+            .iter()
+            .filter(|l| {
+                l.operation.starts_with("image_")
+                    && l.diagnostic
+                        .as_ref()
+                        .unwrap()
+                        .execution
+                        .as_ref()
+                        .unwrap()
+                        .upstream_attempted
+            })
+            .collect();
+        assert_eq!(sent.len(), if success { 2 } else { 0 });
+        if success {
+            assert!(sent.iter().any(|l| l.operation == "image_generate"));
+            assert!(sent.iter().any(|l| l.operation == "image_edit"));
+        }
+        gw.abort();
+        up.abort();
+    }
+}
+
+#[tokio::test]
+async fn image_success_applies_only_an_explicit_codex_quota_window() {
+    let (_dir, accounts) = fixture();
+    add(&accounts, "a");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let n = calls.clone();
+    let (upstream, up) = serve(Router::new().route(
+        "/images/generations",
+        post(move || {
+            let index = n.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let mut h = HeaderMap::new();
+                if let Some(tag) = [None, Some("image"), Some("codex")][index] {
+                    h.insert("x-codex-active-limit", tag.parse().unwrap());
+                }
+                h.insert("x-codex-primary-used-percent", "32".parse().unwrap());
+                h.insert("x-codex-primary-window-minutes", "10080".parse().unwrap());
+                h.insert(
+                    "x-codex-primary-reset-at",
+                    (crate::now() + 86400).to_string().parse().unwrap(),
+                );
+                (h, Json(image()))
+            }
+        }),
+    ))
+    .await;
+    let (base, gw) = serve(router(ctx(accounts.clone(), upstream))).await;
+    for expected in [None, None, Some(68.0)] {
+        let r = accounts
+            .local_http
+            .post(format!("{base}/v1/images/generations"))
+            .bearer_auth("test-key")
+            .json(&json!({"prompt":"fixture"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.json::<Value>().await.unwrap(), image());
+        assert_eq!(
+            crate::scheduler::remaining(&accounts.store.account("a").unwrap()),
+            expected
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    gw.abort();
+    up.abort();
+}
+
 #[tokio::test]
 async fn image_payloads_ignore_mime_variants_and_invalid_payloads_never_replay() {
     for route in ["generations", "edits"] {

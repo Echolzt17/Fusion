@@ -42,6 +42,10 @@ impl Store {
         self.claim_at(digest, &[], crate::now(), MAX_ENTRIES, Some(id.to_string()))
     }
 
+    pub(crate) fn has_step_claim(&self, digest: &str) -> Result<bool> {
+        Ok(self.get(&format!("{ENTRY_PREFIX}{digest}"))?.is_some())
+    }
+
     /// Only correlate an existing claim with its exact local log. Never infer
     /// a previous step from adjacent timestamps, or modify a held reservation.
     pub(crate) fn prior_step(&self, digest: &str, chat: &str) -> Option<crate::diagnostics::PriorStep> {

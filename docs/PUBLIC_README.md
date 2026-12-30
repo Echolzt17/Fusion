@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.38 · Windows 10 / 11 x64**
+**当前版本：1.0.39 · Windows 10 / 11 x64**
 
-[下载 v1.0.38 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.38/Fusion_1.0.38_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.38) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.39 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.39/Fusion_1.0.39_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.39) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.39 原生生图、改图和额度刷新
+
+Codex 提前调用图片工具时，Fusion 等待同轮模型确认完成，再按实际归属发送。一起到达的同轮图片任务依次执行。上一步中断或归属冲突时，图片请求留在本机并提示核对原任务。
+
+修复额度重置时间相差几秒时读数停滞的问题。账号卡和挂件使用额度实际采样时间，启动时主动复查已过期的窗口。[验收步骤](docs/ACCEPTANCE.md) · [维护记录](docs/MAINTENANCE.md)
 
 ## v1.0.38 代理检测与故障恢复
 

@@ -81,6 +81,33 @@ test('account cards tick locally and distinguish missing, past and free membersh
   await expect(expiry.nth(1)).toContainText('免费套餐，无需倒计时');
 });
 
+test('quota cards date the observed percentage when a newer query retained an old window',async({page})=>{
+  await fixture(page);
+  const card = page.locator('.account').first();
+  await page.evaluate(() => {
+    const s = (window as any).typeFixture;
+    const now = Math.floor(Date.now() / 1000);
+    s.accounts[0].quota = {updatedAt:now,rateLimit:{
+      primary_window:{used_percent:8, fusionObservedAt:now-10800, fusionSource:'query', reset_at:now+86400}
+    }};
+    s.callbacks[s.listeners['main-visible']]({payload:true});
+  });
+  await expect(card.locator('.quota-update time')).toContainText('3 小时前更新 · 上次数据');
+  await expect(card.locator('.quota-window').first()).toContainText('上次查询');
+  await expect(card.locator('.quota-number').first()).toHaveText('92%');
+  await page.evaluate(() => {
+    const s = (window as any).typeFixture;
+    const now = Math.floor(Date.now() / 1000);
+    s.accounts[0].quota.updatedAt = now - 1800;
+    Object.assign(s.accounts[0].quota.rateLimit.primary_window,
+      {used_percent:29, fusionObservedAt:now, fusionSource:'business'});
+    s.callbacks[s.listeners['main-visible']]({payload:true});
+  });
+  await expect(card.locator('.quota-update time')).toHaveText('刚刚更新');
+  await expect(card.locator('.quota-number').first()).toHaveText('71%');
+  await expect(card.locator('.quota-window').first()).toContainText('剩余额度');
+});
+
 test('local fonts, clear quota states and manual refresh remain independent of local polling',async({page})=>{
   await fixture(page);
   expect(await page.evaluate(()=>document.fonts.check('400 14px Inter') && document.fonts.check('400 14px "Source Han Sans CN"','额度更新'))).toBe(true);
