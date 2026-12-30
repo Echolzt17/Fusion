@@ -1,3 +1,22 @@
+export const proxyNames: Record<string, string> = {
+  managed_kernel: '内置代理', environment_configured: '环境变量代理',
+  windows_static_configured: 'Windows 静态代理', windows_automatic_configured: 'Windows 自动代理',
+  loopback_direct: '本机直连', external_direct: '外部直连', none_configured: '未配置代理（历史记录）',
+};
+
+export type BusinessSample = {
+  at: number;
+  source: string;
+  outcome: 'completed' | 'connect_failed' | 'before_headers' | 'response_interrupted'
+    | 'authorization' | 'rate_limit' | 'service_error' | 'rejected' | 'invalid_response';
+  httpStatus: number | null;
+  headersReceived: boolean;
+  firstByteReceived: boolean;
+  firstByteMs: number | null;
+  reconnected: boolean;
+  errorKind: string | null;
+};
+
 export type NetworkSettings = {
   enabled: boolean;
   mode: 'auto' | 'fixed';
@@ -22,9 +41,15 @@ export type NodeView = {
   excluded: boolean;
   businessSuccesses: number;
   businessFailures: number;
+  lastBusiness?: BusinessSample | null;
+  lastCompletedAt?: number | null;
+  preferBackupUntil?: number | null;
+  recheckPending?: boolean;
 };
 
 export type NetworkStatus = {
+  lastAutomatic?: BusinessSample | null;
+  manualCheck?: { completed: number; total: number } | null;
   settings: NetworkSettings;
   kernelRunning: boolean;
   currentNodeId: string | null;

@@ -211,6 +211,18 @@ fn only_https_subscription_urls_without_authority_credentials_are_accepted() {
 #[cfg(windows)]
 mod runtime {
     use super::*;
+    impl RouteLease {
+        fn record_business(&self, success: bool, network_failure: bool) {
+            let outcome = if success { BusinessOutcome::Completed }
+                else if network_failure { BusinessOutcome::ConnectFailed }
+                else { BusinessOutcome::Rejected };
+            self.observe(BusinessSample {
+                at: crate::now(), source: crate::diagnostics::ProxySource::ManagedKernel, outcome,
+                headers_received: success, first_byte_received: success, first_byte_ms: None,
+                reconnected: false, error_kind: None, http_status: success.then_some(200),
+            });
+        }
+    }
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -917,6 +929,184 @@ mod runtime {
         assert!(network.acquire().await.unwrap().is_some());
         network.set_enabled(false).await.unwrap();
     }
+    #[tokio::test]
+    async fn phase3_auto_rechecks_a_cold_backup_but_never_bypasses_fixed_or_excluded_nodes() {
+        for mode in ["fixed", "excluded", "auto"] {
+            let temp = tempfile::tempdir().unwrap();
+            let network = network(&temp, FakeKernel::new());
+            import(&network).await;
+            network.background.store(true, Ordering::SeqCst);
+            let status = network.set_enabled(true).await.unwrap();
+            let id = status.current_node_id.unwrap();
+            let other = status.nodes.iter().find(|n| n.id != id).unwrap().id.clone();
+            if mode == "fixed" {
+                network.select_node(id.clone(), true).await.unwrap();
+            } else if mode == "excluded" {
+                let mut settings = status.settings;
+                settings.excluded_node_ids.push(other.clone());
+                network.save_settings(settings).await.unwrap();
+            }
+            for _ in 0..3 {
+                let route = network.acquire().await.unwrap().unwrap();
+                assert_eq!(route.lease.node_id, id);
+                route.lease.record_business(false, true);
+            }
+            let next = network.acquire().await.unwrap().unwrap();
+            assert_eq!(next.lease.node_id, if mode == "auto" { other } else { id });
+            let status = network.status().unwrap();
+            assert_eq!(status.nodes.iter().filter(|n| n.delay_ms.is_some()).count(), if mode == "auto" { 2 } else { 1 });
+        }
+    }
+
+    #[tokio::test]
+    async fn phase3_a_fresh_backup_is_not_probed_twice_and_cooldown_stops_automatic_checks() {
+        let temp = tempfile::tempdir().unwrap();
+        let network = network(&temp, FakeKernel::new());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        let status = network.set_enabled(true).await.unwrap();
+        let id = status.current_node_id.unwrap();
+        let other = status.nodes.iter().find(|n| n.id != id).unwrap().id.clone();
+        network.check_nodes(Some(vec![other.clone()])).await.unwrap();
+        for _ in 0..3 {
+            network.acquire().await.unwrap().unwrap().lease.record_business(false, true);
+        }
+        assert_eq!(network.acquire().await.unwrap().unwrap().lease.node_id, other);
+        {
+            let mut state = network.state.lock().unwrap();
+            let backup = state.index.health.get_mut(&other).unwrap();
+            assert_eq!(backup.successful_checks, 1);
+            for _ in 0..3 { backup.record(None, crate::now() - 200); }
+        }
+        assert!(!network.background_due_nodes().contains(&other));
+        network.run_node_checks(Some(vec![other.clone()]), false).await.unwrap();
+        assert_eq!(network.state.lock().unwrap().index.health[&other].successful_checks, 1);
+        network.check_nodes(Some(vec![other.clone()])).await.unwrap();
+        assert_eq!(network.state.lock().unwrap().index.health[&other].successful_checks, 2);
+    }
+
+    #[tokio::test]
+    async fn phase3_manual_check_runs_during_a_sweep_and_an_older_probe_cannot_clear_a_new_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let network = network(&temp, FakeKernel::new());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        let status = network.set_enabled(true).await.unwrap();
+        let route = network.acquire().await.unwrap().unwrap();
+        let id = route.lease.node_id.clone();
+        let other = status.nodes.iter().find(|n| n.id != id).unwrap().id.clone();
+        let slots = network.probe_slots.acquire_many(4).await.unwrap();
+        let checking = network.clone();
+        let first = id.clone();
+        let timer = tokio::spawn(async move { checking.run_node_checks(Some(vec![first]), false).await });
+        wait_for_probe(&network, &id).await;
+        route.lease.record_business(false, true);
+        let checking = network.clone();
+        let second = other.clone();
+        let batch = tokio::spawn(async move { checking.check_nodes(Some(vec![second])).await });
+        wait_for_probe(&network, &other).await;
+        let progress = network.status().unwrap().manual_check.unwrap();
+        assert_eq!((progress.completed, progress.total), (0, 1));
+        drop(slots);
+        timer.await.unwrap().unwrap();
+        batch.await.unwrap().unwrap();
+        assert!(network.state.lock().unwrap().probe_due.contains(&id));
+        assert!(network.status().unwrap().manual_check.is_none());
+        let retried = network.retry().await.unwrap();
+        assert!(!retried.nodes.iter().any(|n| n.recheck_pending));
+        assert_eq!(network.state.lock().unwrap().index.health[&id].successful_checks, 3);
+    }
+
+    #[tokio::test]
+    async fn phase3_failed_download_only_reports_source_and_category_and_keeps_the_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut network = network(&temp, FakeKernel::new());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        Arc::get_mut(&mut network).unwrap().system_http =
+            crate::upstream_http::with_proxy(Arc::new(Mutex::new(proxy)));
+        import(&network).await;
+        let status = network.status().unwrap();
+        drop(listener);
+        let error = network.import_subscription(SubscriptionInput {
+            url: Some("https://fixture.invalid/sub?token=public-secret".into()), yaml: None, name: None,
+        }).await.unwrap_err();
+        assert!(error.contains("Windows 静态代理") && error.contains("订阅下载失败"));
+        assert!(!error.contains("fixture") && !error.contains("public-secret") && !error.contains("127.0.0.1"));
+        assert_eq!(network.status().unwrap().selected_subscription_id, status.selected_subscription_id);
+        assert_eq!(network.status().unwrap().subscriptions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_generic_success_cannot_erase_repeated_codex_transport_failures() {
+        let temp = tempfile::tempdir().unwrap();
+        let network = network(&temp, FakeKernel::new());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        network.set_enabled(true).await.unwrap();
+        let pinned = network.acquire().await.unwrap().unwrap();
+        let original = pinned.lease.node_id.clone();
+        for _ in 0..3 {
+            let route = network.acquire().await.unwrap().unwrap();
+            assert_eq!(route.lease.node_id, original);
+            route.lease.record_business(false, true);
+            route.lease.record_business(false, true);
+            network.check_nodes(None).await.unwrap();
+        }
+        let next = network.acquire().await.unwrap().unwrap();
+        assert_ne!(next.lease.node_id, original);
+        assert_eq!(pinned.lease.node_id, original);
+        let status = network.status().unwrap();
+        let first = status.nodes.iter().find(|n| n.id == original).unwrap();
+        assert_eq!((first.delay_ms, first.failure_count, first.business_failures), (Some(12), 0, 3));
+        assert!(status.last_switch_reason.unwrap().contains("Codex"));
+        pinned.lease.record_business(true, false);
+        assert_eq!(network.acquire().await.unwrap().unwrap().cache_key, next.cache_key);
+    }
+
+    #[tokio::test]
+    async fn phase3_fixed_node_is_rechecked_after_cooldown_without_an_extra_manual_test() {
+        let temp = tempfile::tempdir().unwrap();
+        let network = network(&temp, FakeKernel::new());
+        import(&network).await;
+        network.background.store(true, Ordering::SeqCst);
+        let id = network.set_enabled(true).await.unwrap().nodes[0].id.clone();
+        network.select_node(id.clone(), true).await.unwrap();
+        {
+            let mut state = network.state.lock().unwrap();
+            let health = state.index.health.entry(id.clone()).or_default();
+            for _ in 0..3 { health.record(None, crate::now() - COOLDOWN_SECS); }
+        }
+        assert_eq!(network.acquire().await.unwrap().unwrap().lease.node_id, id);
+        assert_eq!(network.state.lock().unwrap().index.health[&id].successful_checks, 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_due_order_survives_batch_filtering_and_skips_duplicates() {
+        let temp = tempfile::tempdir().unwrap();
+        let network = network(&temp, FakeKernel::new());
+        let yaml = (0..8).fold("proxies:\n".to_owned(), |s, i| {
+            s + &format!(" - {{name: 'US {i}', type: http, server: n{i}.invalid, port: 443}}\n")
+        });
+        network.import_subscription(SubscriptionInput { url: None, yaml: Some(yaml), name: None }).await.unwrap();
+        network.background.store(true, Ordering::SeqCst);
+        let id = network.set_enabled(true).await.unwrap().nodes[7].id.clone();
+        network.select_node(id.clone(), false).await.unwrap();
+        let mut due = network.background_due_nodes();
+        assert_eq!(due.first(), Some(&id));
+        due.push(id.clone());
+        let slots = network.probe_slots.acquire_many(4).await.unwrap();
+        let check = network.clone();
+        let batch = tokio::spawn(async move { check.run_node_checks(Some(due), false).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while network.probe_locks.lock().unwrap().len() < 4 { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        assert!(network.probe_locks.lock().unwrap().contains_key(&id));
+        drop(slots);
+        batch.await.unwrap().unwrap();
+        assert_eq!(network.state.lock().unwrap().index.health[&id].successful_checks, 1);
+    }
+
     #[tokio::test]
     async fn cancelling_manual_batch_keeps_due_business_probe_and_current_lease() {
         let temporary = tempfile::tempdir().unwrap();

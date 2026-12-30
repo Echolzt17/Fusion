@@ -528,6 +528,7 @@ impl Audit {
     fn new(ctx: Context, op: &str) -> Self {
         let diagnostic = RequestDiagnostic {
             recurring_transport_failure: false,
+            route_action: None,
             selection: None,
             quota_decision: None,
             routing: None,
@@ -751,12 +752,12 @@ impl Drop for Audit {
                 FailureStage::Cancelled
             });
         }
+        if let Some(x) = self.diagnostic.execution.as_mut() { x.transport = Some(self.transport.lock().unwrap().clone()); }
         if let Some(route) = &self.route_lease {
-            if !matches!(self.status.as_str(), "cancelled" | "service_stopped") {
-                route.record_business(self.status == "success", self.diagnostic.network_error_kind.is_some());
+            if let Some(sample) = crate::network::BusinessSample::from_request(&self.operation, &self.status, &self.diagnostic) {
+                self.diagnostic.route_action = route.observe(sample);
             }
         }
-        if let Some(x) = self.diagnostic.execution.as_mut() { x.transport = Some(self.transport.lock().unwrap().clone()); }
         let origin = crate::diagnostics::failure_origin(&self.status, &self.diagnostic);
         self.diagnostic.details.get_or_insert_with(Default::default).origin = Some(origin.into());
         let _ = self.ctx.accounts.store.log(&RequestLog {
@@ -1858,12 +1859,26 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
             a.received(&r);
             let telemetry = a.transport.clone();
             let headers = r.headers().clone();
+            let first_byte = Arc::new(std::sync::OnceLock::new());
+            let observed = first_byte.clone();
+            let sent = a.upstream_at;
             let body = r.bytes_stream().inspect(move |chunk| {
-                if let Ok(b) = chunk { telemetry.lock().unwrap().response_bytes += b.len() as u64; }
+                if let Ok(b) = chunk {
+                    if let Some(start) = sent.filter(|_| !b.is_empty()) {
+                        observed.get_or_init(|| start.elapsed().as_millis() as u64);
+                    }
+                    telemetry.lock().unwrap().response_bytes += b.len() as u64;
+                }
             }).boxed();
             let (refused, body) = if step.route.is_some() && pending.step_dispatched.is_some() {
                 response_admission::inspect(body, &a.ctx.cancel).await
             } else { (None, body) };
+            // Admission can buffer several events before giving the stream
+            // back. Its waiting time is not time to first body byte.
+            if let (Some(ms), Some(x)) = (first_byte.get(), a.diagnostic.execution.as_mut()) {
+                x.first_byte_received = true;
+                x.first_byte_ms = Some(*ms);
+            }
             if let Some(seconds) = refused {
                 rejection = Some(RejectionDetails {
                     delay: seconds.max(retry_after(&headers).0.unwrap_or(0)),
@@ -1893,7 +1908,37 @@ async fn responses(State(ctx): State<Context>, mut h: HeaderMap, tracking: Reque
                 if let Err(e) = a.ctx.accounts.record_failure(account, rejected_status, delay, quota_retry_floor).await {
                     return a.error(StatusCode::CONFLICT, "continuity_unavailable", &e);
                 }
-                a.route_lease = None;
+                // Preserve the refusal on the actual route before releasing
+                // it. Never inherit A's SSE headers or timing on B's attempt.
+                if let Some(route) = a.route_lease.take() {
+                    let mut rejected = a.diagnostic.clone();
+                    rejected.upstream_status = Some(status.as_u16());
+                    rejected.failure_stage = Some(FailureStage::UpstreamRejected);
+                    if let Some(x) = rejected.execution.as_mut() {
+                        x.headers_received = true;
+                        x.transport = Some(a.transport.lock().unwrap().clone());
+                    }
+                    if status.is_success() {
+                        rejected.details = Some(fusion_report_protocol::FailureDetails {
+                            upstream_failure: Some("rate_limit".into()), ..Default::default()
+                        });
+                    }
+                    if let Some(sample) = crate::network::BusinessSample::from_request(&a.operation, "rejected", &rejected) {
+                        route.observe(sample);
+                    }
+                }
+                a.diagnostic.upstream_status = None;
+                a.diagnostic.response_type = None;
+                a.diagnostic.proxy_source = crate::diagnostics::ProxySource::Unknown;
+                a.route_failures = None;
+                a.read_at = None;
+                a.upstream_at = None;
+                if let Some(x) = a.diagnostic.execution.as_mut() {
+                    x.headers_received = false;
+                    x.first_byte_received = false;
+                    x.first_byte_ms = None;
+                    x.headers_wait_ms = None;
+                }
                 a.transport = Default::default();
                 continue;
             }

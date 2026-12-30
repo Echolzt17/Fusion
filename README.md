@@ -6,11 +6,17 @@
 
 Windows 本机账号池 · 可读历史后台换号 · 额度与用量可见 · 一键启停
 
-**当前版本：1.0.37 · Windows 10 / 11 x64**
+**当前版本：1.0.38 · Windows 10 / 11 x64**
 
-[下载 v1.0.37 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.37/Fusion_1.0.37_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.37) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
+[下载 v1.0.38 安装包](https://github.com/Echolzt17/Fusion/releases/download/v1.0.38/Fusion_1.0.38_x64-setup.exe) · [更新说明](https://github.com/Echolzt17/Fusion/releases/tag/v1.0.38) · [源码与开发指南](https://github.com/Echolzt17/Fusion/blob/main/docs/DEVELOPMENT.md) · [反馈问题](https://github.com/Echolzt17/Fusion/issues)
 
 </div>
+
+## v1.0.38 代理检测与故障恢复
+
+在「连接与设置 → 代理与节点」可分别查看基础测速、最近 Codex 请求的首字节和完成结果。同一节点在 5 分钟内连续出现 3 次业务传输故障时，自动模式为后续请求优先选择已通过复核的备用节点。固定节点按原选择工作，响应中断后可先在请求日志核对任务进度。
+
+修复测速重复、节点冷却到期后复核和批量测速优先顺序。挂件显示空闲备用账号数与最近请求的接力限制。Windows x64 提供轻量安装包。[验收步骤](docs/ACCEPTANCE.md) · [维护记录](docs/MAINTENANCE.md)
 
 ## v1.0.37 同一聊天接力
 

@@ -72,6 +72,11 @@ const blockers: Record<string, string> = {
   unsupported_tail: '最后一项无法确认为新消息或已完成的工具步骤',
   no_turn_owner: '找不到本次工具步骤的原轮次归属',
 };
+export function recentHandoffReason(route?: string | null, blocker?: string | null) {
+  if (blocker && blockers[blocker]) return blockers[blocker];
+  if (route === 'portable' || route === 'completed_tool_step') return '上一步允许接力，下一步会重新核对';
+  return (route && routing[route]) || '上一步未记录接力条件';
+}
 const checkpoints: Record<string, string> = {
   expanded: '已用同一轮的完成记录补全历史',
   matched: '与本轮最近完成的步骤一致',
@@ -104,7 +109,7 @@ export function ContinuityDetails({ log }: { log: Log }) {
     {info.verifiedItems > 0 && <><dt>可读历史</dt><dd>已核对 {info.verifiedItems} 项原聊天记录</dd></>}
     {info.checkpoint && checkpoints[info.checkpoint] && <><dt>检查点</dt><dd>{checkpoints[info.checkpoint]}</dd></>}
     {d?.rollover && <><dt>接力时余量</dt><dd>{remaining == null ? '备用账号余量未知' : '备用账号剩余 ' + quotaPercent(remaining)}</dd></>}
-    {d?.execution?.upstreamAttempted && d.execution.firstByteReceived != null && <>
+    {d?.execution?.upstreamAttempted && d.execution.firstByteReceived != null && d.execution.firstByteMs == null && <>
       <dt>上游数据</dt><dd>{d.execution.firstByteReceived ? '已收到首字节' : '未观察到首字节'}</dd>
     </>}
   </>;

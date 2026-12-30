@@ -1,6 +1,24 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn history_warns_only_for_the_selected_chat_without_extending_its_binding() {
+    let (_dir, accounts) = crate::tests::fixture();
+    crate::tests::add(&accounts, "a");
+    let store = &accounts.store;
+    let chat = crate::scheduler::binding_key("thread", "fixture");
+    store.bind(&chat, "a").unwrap();
+    let warning = |key: &str| store.log_page(Some(key), "all", false, None).unwrap().binding_warning;
+    assert_eq!(warning(&chat), None);
+    store.db.lock().unwrap().execute("UPDATE bindings SET expires=1 WHERE key=?1", [&chat]).unwrap();
+    assert_eq!(warning(&chat), Some("expired"));
+    assert!(store.binding(&chat).is_err());
+    assert_eq!(warning(&crate::scheduler::binding_key("session", "unrelated")), None);
+    assert_eq!(store.log_page(None, "all", false, None).unwrap().binding_warning, None);
+    store.delete_account("a").unwrap();
+    assert_eq!(warning(&chat), Some("removed"));
+}
+
 fn log(id: &str, key: Option<&str>, start: i64) -> RequestLog {
     serde_json::from_value(json!({"id":id,"at":500,"startedAt":start,"account":null,
         "conversationKey":key,"operation":"responses","status":"success","elapsedMs":1,"advice":"",

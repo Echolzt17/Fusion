@@ -1,4 +1,5 @@
 //! Dedicated account-pool transport. Node credentials never enter desktop DTOs.
+mod business;
 mod parse;
 mod persistence;
 mod policy;
@@ -21,6 +22,7 @@ use std::{
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 pub use types::*;
+pub use business::{BusinessHealth, BusinessOutcome, BusinessSample, RouteAction};
 
 pub trait KernelBackend: Send + Sync {
     fn start(&self, config: &str) -> Result<KernelEndpoint>;
@@ -48,6 +50,7 @@ struct State {
     pending_update: bool,
     last_switch_reason: Option<String>,
     probe_due: BTreeSet<String>,
+    last_automatic: Option<BusinessSample>,
     restart_used: bool,
     restart_failed: bool,
     last_refresh_attempt: i64,
@@ -64,6 +67,8 @@ pub struct Network {
     checks: tokio::sync::Mutex<()>,
     active: AtomicUsize,
     checking: AtomicBool,
+    manual_completed: AtomicUsize,
+    manual_total: AtomicUsize,
     refreshing: AtomicBool,
     stopping: AtomicBool,
     background: AtomicBool,
@@ -90,33 +95,6 @@ pub struct RouteLease {
     node_id: String,
     reported: AtomicBool,
     _guard: OwnedRwLockReadGuard<()>,
-}
-impl RouteLease {
-    pub fn record_business(&self, success: bool, network_failure: bool) {
-        if self.node_id.is_empty() {
-            return;
-        }
-        if self.reported.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        if let Some(network) = self.network.upgrade() {
-            if let Ok(mut state) = network.state.lock() {
-                let health = state.index.health.entry(self.node_id.clone()).or_default();
-                if success {
-                    health.business_successes = health.business_successes.saturating_add(1);
-                } else {
-                    health.business_failures = health.business_failures.saturating_add(1);
-                }
-                // Only confirmed transport failures can influence node health;
-                // account/auth/quota errors and upstream HTTP errors cannot.
-                if network_failure {
-                    state.probe_due.insert(self.node_id.clone());
-                    network.wake_checks.notify_one();
-                }
-                let _ = network.persistence.save_index(&state.index);
-            }
-        }
-    }
 }
 impl Drop for RouteLease {
     fn drop(&mut self) {
@@ -163,6 +141,7 @@ impl Network {
                 pending_update: false,
                 last_switch_reason: None,
                 probe_due: BTreeSet::new(),
+                last_automatic: None,
                 restart_used: false,
                 restart_failed: false,
                 last_refresh_attempt,
@@ -174,6 +153,8 @@ impl Network {
             checks: tokio::sync::Mutex::new(()),
             active: AtomicUsize::new(0),
             checking: AtomicBool::new(false),
+            manual_completed: AtomicUsize::new(0),
+            manual_total: AtomicUsize::new(0),
             refreshing: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             background: AtomicBool::new(false),
@@ -200,6 +181,11 @@ impl Network {
             .find(|entry| Some(&entry.id) == state.index.selected_subscription_id.as_ref());
         let issue = selected.and_then(|entry| entry.snapshot_issue.as_ref());
         Ok(NetworkStatus {
+            last_automatic: state.last_automatic,
+            manual_check: self.checking.load(Ordering::SeqCst).then(|| CheckProgress {
+                completed: self.manual_completed.load(Ordering::SeqCst),
+                total: self.manual_total.load(Ordering::SeqCst),
+            }),
             selected_subscription_id: state.index.selected_subscription_id.clone(),
             subscriptions: state.index.subscriptions.iter().map(|entry| SubscriptionView {
                 id: entry.id.clone(), name: entry.name.clone(), kind: entry.kind.clone(), node_count: entry.node_count, updated_at: entry.updated_at,
@@ -211,7 +197,10 @@ impl Network {
                 let health = state.index.health.get(&node.id).cloned().unwrap_or_default();
                 NodeView { id: node.id.clone(), name: node.name.clone(), region: policy::region(node, settings).into(), inferred_region: node.region.clone(), protocol: node.protocol.clone(),
                     health: health.status(at).into(), delay_ms: health.latency_ms, last_checked_at: health.checked_at, cooldown_until: health.cooldown_until,
-                    failure_count: health.consecutive_failures, excluded: settings.excluded_node_ids.contains(&node.id), business_successes: health.business_successes, business_failures: health.business_failures }
+                    failure_count: health.consecutive_failures, excluded: settings.excluded_node_ids.contains(&node.id), business_successes: health.business_successes, business_failures: health.business_failures,
+                    last_business: health.business.last, last_completed_at: health.business.completed_at,
+                    prefer_backup_until: health.business.prefer_backup_until.filter(|_| health.business.prefer_backup(at)),
+                    recheck_pending: state.probe_due.contains(&node.id) }
             }).collect(),
             subscription_name: selected.map(|entry| entry.name.clone()), subscription_updated_at: selected.map(|entry| entry.updated_at),
             subscription_kind: selected.map(|entry| entry.kind.clone()), pending_update: state.pending_update,
@@ -252,6 +241,20 @@ impl Network {
             }
         }
         let runtime = self.ensure_runtime().await?;
+        // An unfinished background sweep must not pin new traffic forever.
+        // Probe one alternative, then recheck policy before granting a lease.
+        let backup = {
+            let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
+            policy::pending_backup(&state, crate::now())
+        };
+        if let Some(id) = backup {
+            let cancel = self.check_cancel.lock().map_err(|_| "节点检查状态不可用")?.clone();
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err("节点健康复核已暂停，未发送请求".into()),
+                _ = self.probe(&runtime, &id) => {}
+            }
+        }
         let mut selected = {
             let mut state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
             self.choose(&mut state, "原节点不可用，已选择后续请求节点")?
@@ -261,10 +264,7 @@ impl Network {
             let needs_check = {
                 let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
                 state.probe_due.contains(&selected)
-                    || state.index.health.get(&selected).is_none_or(|h| {
-                        h.consecutive_failures > 0
-                            || h.checked_at.is_none_or(|t| t + 60 <= crate::now())
-                    })
+                    || !state.index.health.get(&selected).is_some_and(|h| h.recently_passed(crate::now()))
             };
             if !needs_check {
                 break;
@@ -325,6 +325,18 @@ impl Network {
             crate::now(),
         );
         if selected != state.index.current_node_id {
+            let reason = if selected.as_ref().and_then(|id| state.index.health.get(id))
+                    .is_some_and(|h| h.recently_passed(crate::now()))
+                && state.index.settings.mode == SelectionMode::Auto
+                && state.index.current_node_id.as_ref().and_then(|id| state.index.health.get(id))
+                    .is_some_and(|h| h.business.prefer_backup(crate::now()))
+            {
+                "原节点多次出现 Codex 传输故障，后续请求改用通过基础检测的备用节点"
+            } else if selected.is_none() {
+                "所选范围暂无可用节点，等待复核"
+            } else {
+                reason
+            };
             state.index.current_node_id = selected.clone();
             state.last_switch_reason = Some(reason.into());
             self.persistence.save_index(&state.index)?;
@@ -574,8 +586,29 @@ impl Network {
             state.restart_used = false;
             state.restart_failed = false;
         }
-        self.ensure_runtime().await?;
+        let runtime = self.ensure_runtime().await?;
         self.start_background();
+        let target = {
+            let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
+            let nodes = &state.snapshot.as_ref().ok_or("请先修复或选用可用的订阅")?.nodes;
+            policy::select_node(nodes, &state.index.settings, &Default::default(),
+                state.index.current_node_id.as_deref(), crate::now()).ok_or("所选范围暂无可复核节点")?
+        };
+        // Already holding the route read barrier. Re-entering it here could
+        // deadlock behind a subscription change waiting for this retry.
+        let cancel = self.check_cancel.lock().map_err(|_| "节点检查状态不可用")?.clone();
+        let delay = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("节点健康复核已暂停".into()),
+            delay = self.probe(&runtime, &target) => delay,
+        };
+        {
+            let mut state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
+            self.choose(&mut state, "已手动复核节点，后续请求使用当前选择")?;
+        }
+        if delay.is_none() {
+            return Err("节点基础检测失败，请检查线路或选择其他节点".into());
+        }
         self.status()
     }
     async fn stop_runtime(&self) -> Result<()> {
@@ -713,7 +746,8 @@ impl Network {
         };
         let result = async {
             let bytes = self.download(&url, system_proxy).await?;
-            let parsed = parse_subscription(&bytes)?;
+            let parsed = tokio::task::spawn_blocking(move || parse_subscription(&bytes))
+                .await.map_err(|_| "订阅解析任务异常")??;
             let snapshot = Snapshot {
                 version: 1,
                 label,
@@ -752,11 +786,11 @@ impl Network {
         } else {
             self.acquire().await?
         };
-        let request = if let Some(route) = &route {
+        let (request, path) = if let Some(route) = &route {
             let proxy = reqwest::Proxy::all(&route.proxy_url)
                 .map_err(|_| "专用网络监听信息无效")?
                 .basic_auth(&route.username, &route.password);
-            reqwest::Client::builder()
+            let request = reqwest::Client::builder()
                 .no_proxy()
                 .proxy(proxy)
                 .retry(reqwest::retry::never())
@@ -764,17 +798,29 @@ impl Network {
                 .connect_timeout(Duration::from_secs(15))
                 .build()
                 .map_err(|_| "订阅下载客户端初始化失败")?
-                .get(url)
+                .get(url);
+            (request, "内置代理")
         } else {
-            self.system_http.get(url).await?
+            use crate::diagnostics::ProxySource::*;
+            let (request, source) = self.system_http.request(reqwest::Method::GET, url).await
+                .map_err(|e| format!("订阅下载需要系统代理。{e}。也可选择本地 YAML 文件"))?;
+            let path = match source {
+                WindowsStaticConfigured => "Windows 静态代理",
+                WindowsAutomaticConfigured => "Windows 自动代理",
+                EnvironmentConfigured => "环境变量代理",
+                LoopbackDirect => "本机回环",
+                _ => "系统代理",
+            };
+            (request, path)
         };
         let response = request
             .timeout(Duration::from_secs(60))
             .send()
             .await
-            .map_err(|_| "订阅下载失败，已保留原订阅")?;
+            .map_err(|e| format!("订阅下载失败（{path}，{}），已保留原订阅",
+                crate::diagnostics::NetworkErrorKind::classify(&e).description()))?;
         if !response.status().is_success() {
-            return Err("订阅服务器未返回成功结果，已保留原订阅".into());
+            return Err(format!("订阅下载失败（{path}，HTTP {}），已保留原订阅", response.status().as_u16()));
         }
         if response
             .content_length()
@@ -785,7 +831,7 @@ impl Network {
         let mut stream = response.bytes_stream();
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| "订阅读取中断，已保留原订阅")?;
+            let chunk = chunk.map_err(|_| format!("订阅读取中断（{path}），已保留原订阅"))?;
             if bytes.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
                 return Err("订阅超过 8 MiB 限制".into());
             }
@@ -884,6 +930,7 @@ impl Network {
                 self.persistence
                     .replace(&old_index, &mut index, &snapshot, url)?;
                 state.index = index;
+                state.probe_due.retain(|id| snapshot.nodes.iter().any(|n| &n.id == id));
                 if let Ok(mut locks) = self.probe_locks.lock() {
                     locks.retain(|id, _| snapshot.nodes.iter().any(|n| n.id == *id));
                 }
@@ -1083,19 +1130,27 @@ impl Network {
         if self.checks_paused.load(Ordering::SeqCst) != 0 {
             return self.status();
         }
-        let Ok(_check) = self.checks.try_lock() else {
-            return self.status();
+        // Do not silently drop manual checks during a background sweep.
+        // Both paths share the per-node lock, generation and four slots.
+        let _check = if manual {
+            None
+        } else {
+            let Ok(guard) = self.checks.try_lock() else { return self.status() };
+            Some(guard)
         };
         let cancellation = self
             .check_cancel
             .lock()
             .map_err(|_| "节点检查状态不可用")?
             .child_token();
-        if manual {
-            *self.manual_check_cancel.lock().map_err(|_| "节点检查状态不可用")? =
-                Some(cancellation.clone());
-        }
-        let _flag = Flag::new(&self.checking).ok_or("节点检查正在进行")?;
+        let _flag = if manual {
+            let mut token = self.manual_check_cancel.lock().map_err(|_| "节点检查状态不可用")?;
+            let flag = Flag::new(&self.checking).ok_or("节点检查正在进行")?;
+            self.manual_completed.store(0, Ordering::SeqCst);
+            self.manual_total.store(0, Ordering::SeqCst);
+            *token = Some(cancellation.clone());
+            Some(flag)
+        } else { None };
         let _barrier = self.routes.read().await;
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Fusion 正在退出".into());
@@ -1107,54 +1162,49 @@ impl Network {
         let nodes = {
             let state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
             let snapshot = state.snapshot.as_ref().ok_or("请先导入订阅")?;
-            if ids.as_ref().is_some_and(|ids| {
-                ids.len() > MAX_NODES
-                    || ids
-                        .iter()
-                        .any(|id| !snapshot.nodes.iter().any(|node| node.id == *id))
-            }) {
+            let ids = ids.unwrap_or_else(|| snapshot.nodes.iter().map(|n| n.id.clone()).collect());
+            let known: BTreeSet<_> = snapshot.nodes.iter().map(|n| &n.id).collect();
+            if ids.len() > MAX_NODES || ids.iter().any(|id| !known.contains(id)) {
                 return Err("待检查节点列表无效".into());
             }
-            snapshot
-                .nodes
-                .iter()
-                .filter(|node| {
-                    ids.as_ref().is_none_or(|ids| ids.contains(&node.id))
-                        && !state.index.settings.excluded_node_ids.contains(&node.id)
-                })
-                .map(|n| n.id.clone())
+            // Preserve the scheduler's priority order even under a short budget.
+            let mut seen = BTreeSet::new();
+            let at = crate::now();
+            ids.into_iter()
+                .filter(|id| !state.index.settings.excluded_node_ids.contains(id) && seen.insert(id.clone()))
+                .filter(|id| manual || state.index.health.get(id).is_none_or(|h| h.eligible(at)))
                 .collect::<Vec<_>>()
         };
         if nodes.is_empty() {
             drop(_flag);
             return self.status();
         }
-        let enabled = self.status()?.settings.enabled;
+        if manual {
+            self.manual_total.store(nodes.len(), Ordering::SeqCst);
+        }
+        let enabled = self.state.lock().map_err(|_| "专用网络状态不可用")?.index.settings.enabled;
+        if !manual && !enabled { return self.status(); }
         let runtime = self.ensure_runtime().await?;
         let this = self.clone();
         let checks = stream::iter(nodes)
             .map(move |id| {
                 let this = this.clone();
                 let runtime = runtime.clone();
-                async move {
-                    let delay = this.probe(&runtime, &id).await;
-                    (id, delay)
-                }
+                async move { this.probe(&runtime, &id).await }
             })
             .buffer_unordered(4);
         tokio::pin!(checks);
         let result: Result<()> = async { loop {
             let result = tokio::select! { biased; _ = cancellation.cancelled() => break, result = checks.next() => result };
-            let Some((id, delay)) = result else {
+            let Some(_) = result else {
                 break;
             };
+            if manual { self.manual_completed.fetch_add(1, Ordering::SeqCst); }
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
             let mut state = self.state.lock().map_err(|_| "专用网络状态不可用")?;
-            let _ = (id, delay); // probe records a coalesced round exactly once.
             if enabled { self.choose(&mut state, "节点连续检查失败，已为后续请求切换")?; }
-            self.persistence.save_index(&state.index)?;
         } Ok(()) }.await;
         if !enabled { self.stop_runtime().await?; }
         result?;
@@ -1202,16 +1252,14 @@ impl Network {
             .clone();
         let generation = entry.generation.load(Ordering::SeqCst);
         let _node = entry.lock.lock().await;
-        if entry.generation.load(Ordering::SeqCst) != generation {
-            return self
-                .state
-                .lock()
-                .ok()?
-                .index
-                .health
-                .get(id)
-                .and_then(|h| h.latency_ms);
-        }
+        let failures_before = {
+            let state = self.state.lock().ok()?;
+            let health = state.index.health.get(id);
+            if entry.generation.load(Ordering::SeqCst) != generation && !state.probe_due.contains(id) {
+                return health.and_then(|h| h.latency_ms);
+            }
+            health.map_or(0, |h| h.business_failures)
+        };
         let delay = match self
             .probe_url(runtime, id, "https://www.gstatic.com/generate_204")
             .await
@@ -1223,7 +1271,10 @@ impl Network {
             }
         };
         if let Ok(mut state) = self.state.lock() {
-            state.probe_due.remove(id);
+            // A new failure during this probe needs a later recheck.
+            if state.index.health.get(id).map_or(0, |h| h.business_failures) == failures_before {
+                state.probe_due.remove(id);
+            }
             state
                 .index
                 .health
@@ -1386,18 +1437,19 @@ impl Network {
                 } else {
                     900
                 };
-                state
-                    .index
-                    .health
-                    .get(&n.id)
-                    .and_then(|h| h.checked_at)
-                    .is_none_or(|t| t.saturating_add(interval) <= at)
+                state.index.health.get(&n.id).is_none_or(|h| {
+                    h.eligible(at) && (state.probe_due.contains(&n.id)
+                        || h.cooldown_until.is_some_and(|until| until <= at)
+                        || h.checked_at.is_none_or(|t| t > at || t.saturating_add(interval) <= at))
+                })
             })
             .collect();
         due.sort_by_key(|n| {
             (
+                !state.probe_due.contains(&n.id),
                 Some(n.id.as_str()) != current,
                 !backups.contains(n.id.as_str()),
+                state.index.health.get(&n.id).and_then(|h| h.checked_at),
             )
         });
         due.into_iter().map(|n| n.id.clone()).collect()

@@ -2,6 +2,32 @@ use super::*;
 use crate::tests::{add, fixture};
 use serde_json::json;
 
+#[tokio::test]
+async fn widget_only_counts_idle_eligible_reserves_using_the_scheduler_threshold() {
+    let (_dir, accounts) = fixture();
+    let scheduler = Scheduler::new(accounts.store.clone());
+    scheduler.save_service_settings(18765, 1).unwrap();
+    for id in ["owner", "paused", "cooling", "reauth", "busy", "five", "ready", "unknown", "stale"] {
+        add(&accounts, id);
+        let mut a = accounts.store.account(id).unwrap();
+        if matches!(id, "paused" | "reauth") { a.state = id.to_owned(); }
+        if id == "cooling" { a.cooldown_until = now() + 60; }
+        if id != "unknown" {
+            let at = now() - if id == "stale" { 601 } else { 0 };
+            let used = if id == "five" { 95 } else { 30 };
+            a.quota = Some(json!({"updatedAt":at,"rateLimit":{"primary_window":{"used_percent":used}}}));
+        }
+        accounts.store.save_account(&a).unwrap();
+    }
+    let busy = scheduler.acquire(Some("busy")).await.unwrap();
+    let list = accounts.store.accounts().unwrap();
+    let info = scheduler.free_quota(&list, Some("owner")).unwrap();
+    assert_eq!((info.measured, info.percent_sum, info.backups), (3, Some(145.), Some(1)));
+    assert!(scheduler.free_quota(&list, None).unwrap().backups.is_none());
+    drop(busy);
+    assert_eq!(scheduler.free_quota(&list, Some("owner")).unwrap().backups, Some(2));
+}
+
 fn cooling(store: &Store, id: &str, seconds: i64) {
     let mut account = store.account(id).unwrap();
     account.cooldown_until = now() + seconds;

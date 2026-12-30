@@ -13,7 +13,7 @@ type Branch = { conversationKey: string | null; operation: string; requests: num
 type Facets = { branches: Branch[]; accounts: (string | null)[]; models: string[]; unknownModel: boolean };
 export type HistoryIndex = { conversations: ConversationUsage[]; recentRequest?: RecentRequest | null; catalog?: { requests: Facets; system: Facets } };
 type Cursor = { at: number; row: number };
-type LogPage = { items: Log[]; nextCursor: Cursor | null };
+type LogPage = { items: Log[]; nextCursor: Cursor | null; bindingWarning?: 'expired' | 'removed' };
 type Filters = { result: string; operation: string; account: string; model: string };
 const emptyFilters: Filters = { result: 'all', operation: 'all', account: 'all', model: 'all' };
 const emptyFacets: Facets = { branches: [], accounts: [], models: [], unknownModel: false };
@@ -37,7 +37,7 @@ export function RequestRecords({ accounts, index, indexError, selection: control
   const [navigationOpen, setNavigationOpen] = useState(false);
   const navigationTrigger = useRef<HTMLButtonElement>(null);
   const [cursors, setCursors] = useState<(Cursor|null)[]>([null]);
-  const [page, setPage] = useState<LogPage>({ items: [], nextCursor: null });
+  const [page, setPage] = useState<LogPage & { forConversation?: string | null }>({ items: [], nextCursor: null });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const signature = useRef('');
@@ -63,7 +63,7 @@ export function RequestRecords({ accounts, index, indexError, selection: control
       conversationKey: system ? null : selectedKey ?? null, result:filters.result, system, cursor,
       filter:{ unknownConversation: !system && (scope === 'unknown' || (scope === 'auto' && !selectedKey)), operations:matched,
         account:filters.account === 'all' ? null : filters.account.slice(1), model:filters.model === 'all' ? null : filters.model.slice(1) }
-    }); }, update:setPage }]);
+    }); }, update:(result: LogPage) => setPage({ ...result, forConversation: selectedKey }) }]);
   },[query,cursor,index,revision,active]);
   function dismissNavigation() { setNavigationOpen(false); navigationTrigger.current?.focus(); }
   function choose(nextScope: string, key?: string, nextKind = 'all') {
@@ -110,6 +110,8 @@ export function RequestRecords({ accounts, index, indexError, selection: control
         {Object.values(filters).some(v=>v!=='all') && <div className="record-filter-state"><span>当前筛选：{[resultOptions.find(o=>o.value===filters.result)?.label,filters.operation!=='all'?operationName[filters.operation]:'全部类型',filters.account!=='all'?accountName(filters.account.slice(1)||null):'全部账号',filters.model!=='all'?filters.model.slice(1)||'模型未知':'全部模型'].join(' · ')}</span><button onClick={()=>{setFilters(emptyFilters);setCursors([null]);}}>清除筛选</button></div>}
         {summary && <div className="conversation-summary"><strong>{conversationName(selectedKey)} · {scope==='auto'?'跟随最近请求':'固定查看'}</strong><span>长期累计 {number(summary.requests)} 次请求 · {summary.measuredRequests ? number(summary.tokens.totalTokens) : '未知'} Token</span><small>输入 {summary.measuredRequests ? number(summary.tokens.inputTokens) : '未知'} · 输出 {summary.measuredRequests ? number(summary.tokens.outputTokens) : '未知'} · 用量上报 {summary.measuredRequests}/{summary.requests}</small><small>{summary.historyPartial?'历史仅覆盖升级时保留的明细及之后请求':'采集起点'} · {date(summary.firstObservedAt)}</small>{count(branchesFor(selectedKey ?? null))===0 && <small>累计仍保留，明细已清理</small>}</div>}
         <div className="request-page-info"><span>第 {cursors.length} 页 · 每页 50 条</span><span>当前分类保留 {retained} 条{kind!=='all'?' · '+operationName[kind]:''}</span></div>
+        {!system && selectedKey && page.bindingWarning && page.forConversation === selectedKey && !error &&
+          <p role="status" className="subtle">{page.bindingWarning === 'expired' ? '此对话的账号绑定已过期' : '此对话的原账号已移除'}。请保留原聊天供查阅，核对任务进度后在新聊天继续。切换节点无法恢复绑定。</p>}
         {indexError && <p role="alert">对话目录读取失败或超时，保留上次目录与累计</p>}
         {error && <p role="alert">{error}</p>}
         {page.items.length===0 && <p className="pool-empty">{loading?'正在读取请求记录…':'当前范围与筛选下暂无记录'}</p>}

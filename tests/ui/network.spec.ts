@@ -90,7 +90,15 @@ async function fixture(page: Page, options: { empty?: boolean; many?: boolean; e
             entries[id].updatedAt++;
             sync(); return structuredClone(state.status);
           }
-          case 'network_check': case 'network_retry': return structuredClone(state.status);
+          case 'network_check':
+            if ((state as any).holdCheck) {
+              (state.status as any).manualCheck = { completed: 1, total: 4 };
+              await new Promise<void>(resolve => { (state as any).resumeCheck = resolve; });
+              (state.status as any).manualCheck = null;
+            }
+            return structuredClone(state.status);
+          case 'network_cancel_check': (state as any).resumeCheck?.(); return;
+          case 'network_retry': return structuredClone(state.status);
           default: return null;
         }
       },
@@ -137,6 +145,7 @@ test('subscription link is masked, cleared after import, and never enables the e
   await group(page).getByRole('button', { name: '添加订阅', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '导入代理订阅', exact: true });
   const input = dialog.getByLabel('HTTPS 订阅链接', { exact: true });
+  await expect(dialog).toContainText('未检测到代理时会阻止直连');
   await expect(input).toHaveAttribute('type', 'password');
   await input.fill('https://subscription.example.test/public-fixture?token=public-fake');
   await dialog.getByLabel('订阅名称（可选）', { exact: true }).fill('手动导入测试');
@@ -186,6 +195,68 @@ async function addSubscription(page: Page, name: string) {
   await dialog.getByRole('button', { name: '导入链接', exact: true }).click();
   await expect(dialog).not.toBeVisible();
 }
+
+test('phase3 separates basic health, real Codex failures and automatic routes', async ({ page, baseURL }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (['warning', 'error'].includes(message.type())) errors.push(message.text());
+  });
+  await fixture(page, { enabled: true });
+  await expect(page).toHaveTitle('Fusion');
+  expect(page.url()).toBe(baseURL + '/');
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0);
+  await page.evaluate(() => {
+    const s = (window as any).networkFixture.status;
+    const at = Math.floor(Date.now() / 1000);
+    const lastBusiness = { outcome: 'response_interrupted', source: 'managed_kernel', at, httpStatus: 200, headersReceived: true,
+      firstByteMs: 873, firstByteReceived: true, errorKind: 'connection_reset' };
+    Object.assign(s.nodes[0], { lastBusiness, businessFailures: 3, lastCompletedAt: at - 340, recheckPending: true, preferBackupUntil: at + 290 });
+    s.nodes[1].lastBusiness = { ...lastBusiness, outcome: 'rate_limit', httpStatus: 429, firstByteMs: null, errorKind: null };
+    s.nodes[1].businessFailures = 1;
+    s.lastAutomatic = { ...lastBusiness, source: 'windows_static_configured', errorKind: null, outcome: 'completed' };
+  });
+  const current = group(page).getByRole('region', { name: '专用网络状态' });
+  await expect(current).toContainText('读取中断', { timeout: 7000 });
+  await expect(current).toContainText('基础健康');
+  await expect(current).toContainText('首字节 873 ms');
+  await expect(current).toContainText('等待复核基础连接');
+  await expect(current).toContainText('没有重发');
+  if (process.env.FUSION_UI_EVIDENCE) {
+    await page.setViewportSize({ width: 1080, height: 1100 });
+    await group(page).evaluate(e => e.scrollIntoView({ block:'center', behavior:'instant' }));
+    await group(page).screenshot({ path: join(process.env.FUSION_UI_EVIDENCE, 'network.png') });
+  }
+  await expandRegion(page, '日本');
+  const backup = page.getByRole('article', { name: '节点 日本 备用线路' });
+  await expect(backup).toContainText('限流或额度受限');
+  await expect(backup).not.toContainText('传输故障');
+  await page.setViewportSize({ width: 540, height: 700 });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  if (process.env.FUSION_UI_EVIDENCE) {
+    await current.evaluate(e => e.scrollIntoView({ block:'center', behavior:'instant' }));
+    await current.screenshot({ path: join(process.env.FUSION_UI_EVIDENCE, 'network-narrow.png') });
+  }
+  await current.getByRole('button', { name: '改用自动选路' }).click();
+  await expect(current).toContainText('Windows 静态代理');
+  await expect(current).toContainText('已完成');
+  await expect(current).not.toContainText('读取中断');
+  expect(await calls(page, 'network_check')).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
+test('phase3 manual progress counts only the current batch and can stop it', async ({ page }) => {
+  await fixture(page, { enabled: true });
+  await page.evaluate(() => { (window as any).networkFixture.holdCheck = true; });
+  await nodeSummary(page).click();
+  await group(page).getByRole('button', { name: '测试全部延迟' }).click();
+  await expect(group(page)).toContainText('1 / 4 个节点已更新', { timeout: 7000 });
+  await group(page).getByRole('button', { name: '停止测速' }).click();
+  await expect(group(page).getByRole('button', { name: '测试全部延迟' })).toBeEnabled();
+  expect(await calls(page, 'network_cancel_check')).toHaveLength(1);
+  expect(await calls(page, 'network_set_enabled')).toHaveLength(0);
+});
 
 test('multiple subscriptions are added separately and only an explicit choice changes the selected source', async ({ page }) => {
   await fixture(page, { enabled: true });

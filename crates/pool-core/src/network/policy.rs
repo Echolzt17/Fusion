@@ -78,22 +78,98 @@ pub fn select_node(
             .filter(eligible)
             .map(|n| n.id.clone());
     }
-    // A recovered or slightly faster node never steals an existing healthy choice.
-    if let Some(node) = nodes
+    let preferred = nodes
         .iter()
         .find(|n| Some(n.id.as_str()) == current)
-        .filter(eligible)
-    {
+        .filter(eligible);
+    // A basic probe cannot clear a run of actual Codex failures. Only
+    // prefer another node after its own recent, successful basic check.
+    if let Some(node) = preferred {
+        if health
+            .get(&node.id)
+            .is_some_and(|h| h.business.prefer_backup(at))
+        {
+            if let Some(backup) = ranked(nodes, settings, current, |n| {
+                eligible(&n)
+                    && health
+                        .get(&n.id)
+                        .is_some_and(|h| !h.business.prefer_backup(at) && h.recently_passed(at))
+            }) {
+                return Some(backup);
+            }
+        }
         return Some(node.id.clone());
     }
+    ranked(nodes, settings, current, |n| {
+        eligible(&n)
+            && !health
+                .get(&n.id)
+                .is_some_and(|h| h.business.prefer_backup(at))
+    })
+    .or_else(|| ranked(nodes, settings, current, |n| eligible(&n)))
+}
+
+pub(super) fn backup_for_recheck(state: &super::State, current: &str, at: i64) -> Option<String> {
+    let settings = &state.index.settings;
+    let nodes = &state.snapshot.as_ref()?.nodes;
+    let permitted = |n: &StoredNode| {
+        n.id != current
+            && region(n, settings) != "UNKNOWN"
+            && settings
+                .allowed_regions
+                .iter()
+                .any(|r| r == region(n, settings))
+            && !settings.excluded_node_ids.contains(&n.id)
+            && state
+                .index
+                .health
+                .get(&n.id)
+                .is_none_or(|h| h.eligible(at) && !h.business.prefer_backup(at))
+    };
+    // Let another candidate try before repeating a recently failed probe.
+    ranked(nodes, settings, Some(current), |n| {
+        permitted(n)
+            && state.index.health.get(&n.id).is_none_or(|h| {
+                h.consecutive_failures == 0
+                    || h.checked_at
+                        .is_none_or(|t| t > at || t.saturating_add(60) <= at)
+            })
+    })
+    .or_else(|| ranked(nodes, settings, Some(current), permitted))
+}
+
+pub(super) fn pending_backup(state: &super::State, at: i64) -> Option<String> {
+    let index = &state.index;
+    let current = index.current_node_id.as_deref()?;
+    if index.settings.mode == SelectionMode::Fixed
+        || !index.health.get(current)?.business.prefer_backup(at)
+    {
+        return None;
+    }
+    let nodes = &state.snapshot.as_ref()?.nodes;
+    if select_node(nodes, &index.settings, &index.health, Some(current), at).as_deref()
+        != Some(current)
+    {
+        return None;
+    }
+    backup_for_recheck(state, current, at)
+}
+
+fn ranked(
+    nodes: &[StoredNode],
+    settings: &NetworkSettings,
+    current: Option<&str>,
+    eligible: impl Fn(&StoredNode) -> bool,
+) -> Option<String> {
     let current_region = nodes
         .iter()
         .find(|n| Some(n.id.as_str()) == current)
         .map(|n| region(n, settings));
     nodes
         .iter()
-        .filter(eligible)
-        .min_by_key(|node| {
+        .enumerate()
+        .filter(|(_, n)| eligible(n))
+        .min_by_key(|(source_order, node)| {
             let rank = settings
                 .node_order
                 .iter()
@@ -105,11 +181,7 @@ pub fn select_node(
                 .iter()
                 .position(|r| r == region(node, settings))
                 .unwrap_or(usize::MAX);
-            let source_order = nodes
-                .iter()
-                .position(|n| n.id == node.id)
-                .unwrap_or(usize::MAX);
-            (!same_region, region_rank, rank, source_order)
+            (!same_region, region_rank, rank, *source_order)
         })
-        .map(|node| node.id.clone())
+        .map(|(_, node)| node.id.clone())
 }

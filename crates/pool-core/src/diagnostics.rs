@@ -178,6 +178,8 @@ pub struct RequestDiagnostic {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recurring_transport_failure: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_action: Option<crate::network::RouteAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::scheduler::SelectionReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_decision: Option<crate::scheduler::QuotaDecision>,

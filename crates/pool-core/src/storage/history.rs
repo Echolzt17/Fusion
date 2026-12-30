@@ -25,6 +25,8 @@ pub struct LogCursor {
 pub struct LogPage {
     pub items: Vec<RequestLog>,
     pub next_cursor: Option<LogCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_warning: Option<&'static str>,
 }
 
 #[derive(Default, Deserialize)]
@@ -313,7 +315,24 @@ impl Store {
             items.push(serde_json::from_str(&raw).map_err(|_| "日志损坏")?);
             last = Some(cursor);
         }
+        // Inspect only the selected local chat identity, never a response,
+        // tool or image binding. Viewing history must not renew a binding.
+        let binding_warning = match conversation.filter(|key| !system && key.split_once(':')
+            .is_some_and(|(kind, digest)| matches!(kind, "thread" | "session")
+                && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))) {
+            Some(key) => {
+                let (removed, expires): (bool, Option<i64>) = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM kv WHERE key=?1), (SELECT expires FROM bindings WHERE key=?2)",
+                    params![format!("retired-binding/{key}"), key], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).map_err(|_| "读取对话绑定状态失败")?;
+                if removed { Some("removed") }
+                else if expires.is_some_and(|end| end < crate::now()) { Some("expired") }
+                else { None }
+            }
+            None => None,
+        };
         Ok(LogPage {
+            binding_warning,
             items,
             next_cursor: if more { last } else { None },
         })

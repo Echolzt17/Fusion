@@ -2,7 +2,7 @@ import { quotaPercent } from './quota';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { WidgetSummary, type WidgetAccount, type WidgetDetails } from './WidgetSummary';
+import { handoffText, WidgetSummary, type WidgetAccount, type WidgetDetails } from './WidgetSummary';
 import './widget.css';
 
 type Control = { instance: string; revision: number; expanded: boolean; ready: boolean };
@@ -11,6 +11,7 @@ type Snapshot = {
   control?: Control;
   on: boolean; storageWarning?: string | null; remaining?: number | null;
   totalRemaining?: number | null; quotaAccounts?: number; totalAccounts?: number;
+  handoff?: WidgetAccount['handoff'];
   tokens?: number | null; usagePartial?: boolean; currentAccountLabel?: string | null;
   currentAccountSource?: WidgetAccount['source']; currentPlanLabel?: string | null; currentQuota?: WidgetAccount['quota'];
   conversationKey?: string | null; details?: WidgetDetails;
@@ -161,8 +162,8 @@ export function PoolWidget() {
   const quotaPartial = (snapshot.quotaAccounts ?? 0) < (snapshot.totalAccounts ?? 0);
   const poolQuota = snapshot.totalRemaining == null ? '—' : `${quotaPercent(snapshot.totalRemaining, true)}${quotaPartial ? '*' : ''}`;
   const tokens = snapshot.tokens == null ? '—' : compact(snapshot.tokens) + (snapshot.usagePartial ? '*' : '');
-  const quotaTitle = `合计为 ${snapshot.quotaAccounts ?? 0}/${snapshot.totalAccounts ?? 0} 个账号的有效剩余百分比之和；过期、查询失败或缺失不按零计算。不同套餐的百分比不代表相同 Token 余额。`;
-  const account = { label: snapshot.currentAccountLabel, plan: snapshot.currentPlanLabel, source: snapshot.currentAccountSource, quota: snapshot.currentQuota };
+  const quotaTitle = `${snapshot.handoff ? handoffText(snapshot.handoff) + '。' : ''}Σ 仅合计有空闲名额且余量有效的账号（${snapshot.quotaAccounts ?? 0}/${snapshot.totalAccounts ?? 0}）。不同套餐的百分比不能换算为本聊天可用额度。`;
+  const account = { label: snapshot.currentAccountLabel, plan: snapshot.currentPlanLabel, source: snapshot.currentAccountSource, quota: snapshot.currentQuota, handoff: snapshot.handoff };
   const identity = snapshot.currentAccountLabel ? `${snapshot.currentAccountSource === 'preferred' ? '首选·' : ''}${snapshot.currentAccountLabel} ${snapshot.currentPlanLabel || '套餐未知'}` : snapshot.currentAccountSource === 'unassigned' ? '待分配账号' : '账号归属未知';
   const warning = error || snapshot.storageWarning;
   return <div ref={root} className="widget-root" onMouseDownCapture={e => {

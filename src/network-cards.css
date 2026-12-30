@@ -6,6 +6,17 @@
 .network-group-heading,.network-card-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;min-width:0}
 .network-group-heading{position:relative;justify-content:center;text-align:center;padding:4px 0 22px;border-bottom:1px dashed var(--border)}.network-group-heading h2{font-size:22px;font-weight:700;letter-spacing:.04em}.network-group-heading p{margin:8px 0 0;color:var(--muted);font-size:11px}.network-group-heading>.badge{position:absolute;right:0;top:7px;font-size:10px;border-radius:4px;background:transparent;border-color:var(--border);color:var(--muted)}
 .network-grid{display:block;min-width:0}
+.network-route-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));align-items:start;gap:4px 24px}
+.network-route-summary>.network-business,.network-route-summary>.network-business-empty{margin-top:5px;font-size:12px}
+.network-business,.network-business-empty{font-size:11px;line-height:1.75;color:var(--muted);overflow-wrap:anywhere;margin-top:10px}
+.network-business{border-left:2px solid var(--border);padding-left:10px;font-variant-numeric:tabular-nums}
+.network-business-result{display:flex;gap:2px 11px;flex-wrap:wrap;align-items:baseline}
+.network-business-result b,.network-business-result strong{font-weight:600;color:var(--text)}
+.network-business-result strong[data-outcome="completed"]{color:#137650}
+.network-business-result strong:not([data-outcome="completed"]){color:#a05116}
+:root[data-theme="dark"] .network-business-result strong[data-outcome="completed"]{color:#80d8af}
+:root[data-theme="dark"] .network-business-result strong:not([data-outcome="completed"]){color:#ffbc89}
+.network-node .network-business{font-size:10px}
 .network-card-group .network-section{padding:22px 0;margin:0;min-width:0;border:0;border-radius:0;background:transparent;box-shadow:none}
 .network-card-group .network-status-section{padding-right:0}.network-card-group .network-subscription-section{padding-left:0;border-top:1px dashed var(--border)}
 .network-card-heading{margin-bottom:13px;align-items:flex-start}.network-card-heading h3{font-size:14px;line-height:1.5}.network-card-heading>button{flex-shrink:0;font-size:11px;padding:7px 10px}.network-card-heading>div{min-width:0}.network-card-heading p{margin:6px 0 0}

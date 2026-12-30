@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { invoke } from '@tauri-apps/api/core';
 import { Modal } from './Modal';
 import { createReadCoordinator } from './refresh';
-import type { NetworkSettings, NetworkStatus, NodeView, SubscriptionView } from './network-types';
+import { proxyNames, type BusinessSample, type NetworkSettings, type NetworkStatus, type NodeView, type SubscriptionView } from './network-types';
+import { networkErrorName } from './notifications';
 import './network-cards.css';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -36,6 +37,32 @@ const safeError = (error: unknown, secrets: string[] = []) => {
 
 type Props = { poolRunning: boolean; onError: (message: string) => void; onNotice?: (message: string) => void };
 
+const outcomes: Record<BusinessSample['outcome'], string> = {
+  completed: '已完成', connect_failed: '建连失败，业务未发送', before_headers: '未收到响应头',
+  response_interrupted: '读取中断', authorization: '授权被拒绝', rate_limit: '限流或额度受限',
+  service_error: '上游服务错误', rejected: '请求被拒绝', invalid_response: '响应未通过校验',
+};
+function BusinessStatus({ sample, node, fixed }: { sample?: BusinessSample | null; node?: NodeView; fixed?: boolean }) {
+  if (!sample) return <div className="network-business-empty">Codex 业务 · 尚无记录</div>;
+  const first = sample.firstByteMs != null ? `首字节 ${sample.firstByteMs} ms`
+    : sample.firstByteReceived ? '已收到正文' : sample.headersReceived ? '未记录首字节' : null;
+  const uncertain = sample.outcome === 'before_headers' || sample.outcome === 'response_interrupted';
+  const alternate = node?.preferBackupUntil && node.preferBackupUntil * 1000 > Date.now() && !fixed;
+  return <div className="network-business" aria-label="最近 Codex 业务">
+    <div className="network-business-result">
+      <b>最近 Codex 业务</b>
+      <strong data-outcome={sample.outcome}>{outcomes[sample.outcome] || '未确认'}</strong>
+      <span>{date(sample.at)}</span>
+    </div>
+    <div>{[!node && proxyNames[sample.source], sample.reconnected && '已重连', sample.httpStatus && `HTTP ${sample.httpStatus}`,
+      first, sample.errorKind && networkErrorName(sample.errorKind)].filter(Boolean).join(' · ')}</div>
+    {uncertain && <div>执行结果未确认，请先核对原任务。Fusion 没有重发。</div>}
+    {node?.recheckPending && <div>等待复核基础连接{fixed ? '，已保留固定节点' : ''}</div>}
+    {alternate && <div>至 {date(node.preferBackupUntil ?? null)}，有通过复核的备用节点时优先使用。</div>}
+    {node?.lastCompletedAt && sample.outcome !== 'completed' && <div>上次完成于 {date(node.lastCompletedAt)}</div>}
+  </div>;
+}
+
 export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
   const [status, setStatus] = useState<NetworkStatus | null>(null);
   const [draft, setDraft] = useState<NetworkSettings | null>(null);
@@ -58,7 +85,6 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
   const reader = useRef<ReturnType<typeof createReadCoordinator> | null>(null);
   const operating = useRef(false);
   const activeCommand = useRef('');
-  const operationStarted = useRef(0);
   const savedSettings = useRef('');
   const selectedSubscription = useRef<string | null>(null);
   const dirtyRef = useRef(false);
@@ -109,7 +135,6 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
     if (operating.current) return false;
     operating.current = true;
     activeCommand.current = command;
-    operationStarted.current = Math.floor(Date.now() / 1000);
     reader.current?.invalidate();
     setOperation(command);
     setLocalError('');
@@ -153,6 +178,7 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
     return (order.indexOf(a) < 0 ? 10000 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 10000 : order.indexOf(b)) || regionLabel(a).localeCompare(regionLabel(b), 'zh-CN');
   }), [draft, status, effectiveRegion]);
   const eligible = orderedNodes.filter(node => draft && !draft.excludedNodeIds.includes(node.id) && draft.allowedRegions.includes(effectiveRegion(node)));
+  const selectableCount = eligible.filter(node => effectiveRegion(node) !== 'UNKNOWN' && !(node.cooldownUntil && node.cooldownUntil * 1000 > Date.now())).length;
   const searching = filter.trim().toLocaleLowerCase();
   const visibleNodes = searching ? orderedNodes.filter(node => `${node.name} ${regionLabel(effectiveRegion(node))} ${effectiveRegion(node)}`.toLocaleLowerCase().includes(searching)) : orderedNodes;
   const moveRegion = (region: string, step: number) => {
@@ -216,6 +242,7 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
             <div className="network-subscription-menu-actions">
               <div className="network-subscription-meta">
                 <div>{updateSchedule}</div>
+                {subscription.kind === 'url' && <div>更新订阅使用{status?.settings.enabled ? '当前内置代理' : '系统代理'}</div>}
                 <div className="network-timestamp">更新：{date(subscription.updatedAt)}</div>
               </div>
               <button type="button" disabled={blocked || dirty || !!subscription.requiresUpgrade || subscription.kind !== 'url' || (!!status?.settings.enabled && !status.nodes.length)} onClick={() => void run('network_refresh', { id: subscription.id, systemProxy: false }, '订阅更新已处理')}>更新订阅</button>
@@ -236,15 +263,21 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
       <div className="network-grid">
         <section className="network-section network-status-section" aria-label="专用网络状态">
           <div className="network-card-heading"><h3>当前连接</h3><span className={'network-kernel-dot ' + (status.kernelRunning ? 'is-running' : '')} aria-label={status.kernelRunning ? '内核运行中' : '内核未运行'} /></div>
-          <strong className="network-current-node">{status.settings.enabled ? (current?.name || '等待可用节点') : '有代理时使用代理，无代理时直连'}</strong>
-          <p className="network-selected-copy">{status.subscriptionName ? `已选订阅：${status.subscriptionName}` : status.subscriptions?.length ? '从下面的订阅列表中选用一个' : '添加订阅后，即可选择代理节点'}</p>
-          <div className="network-status-metrics"><span>账号池<b>{poolRunning ? '运行中' : '已关闭'}</b></span><span>专用内核<b>{status.kernelRunning ? '运行中' : '未运行'}</b></span><span>运行状态<b>{phases[status.phase] || '正在处理'}</b></span></div>
-          {current && status.settings.enabled && <p className="network-muted">{regionLabel(current.region)} · {healthNames[current.health]}{current.delayMs !== null ? ` · ${current.delayMs} ms` : ''}</p>}
+          <div className="network-route-summary">
+            <div>
+              <strong className="network-current-node">{status.settings.enabled ? (current?.name || '等待可用节点') : '有代理时使用代理，无代理时直连'}</strong>
+              <p className="network-selected-copy">{status.subscriptionName ? `已选订阅：${status.subscriptionName}` : status.subscriptions?.length ? '从下面的订阅列表中选用一个' : '添加订阅后，即可选择代理节点'}</p>
+              <div className="network-status-metrics"><span>账号池<b>{poolRunning ? '运行中' : '已关闭'}</b></span><span>专用内核<b>{status.kernelRunning ? '运行中' : '未运行'}</b></span><span>运行状态<b>{phases[status.phase] || '正在处理'}</b></span></div>
+              {current && status.settings.enabled && <p className="network-muted">{regionLabel(current.region)} · {healthNames[current.health]}{current.delayMs !== null ? ` · ${current.delayMs} ms` : ''}</p>}
+            </div>
+            <BusinessStatus sample={status.settings.enabled ? current?.lastBusiness : status.lastAutomatic}
+              node={status.settings.enabled ? current : undefined} fixed={status.settings.mode === 'fixed'} />
+          </div>
           {status.settings.enabled && !poolRunning && <p className="network-muted">账号池已关闭，专用网络仍供授权和额度查询使用。</p>}
-          {status.lastSwitchReason && <p className="network-switch-reason">{status.lastSwitchReason}</p>}
+          {status.settings.enabled && status.lastSwitchReason && <p className="network-switch-reason">{status.lastSwitchReason}</p>}
           <div className="network-actions">
             <button type="button" className={status.settings.enabled ? '' : 'network-primary'} disabled={blocked || dirty || (!status.settings.enabled && (!status.nodes.length || !draft.allowedRegions.length))} onClick={() => void run('network_set_enabled', { enabled: !status.settings.enabled }, status.settings.enabled ? '已恢复自动选路' : '内置代理已启用')}>{status.settings.enabled ? '改用自动选路' : '使用内置代理'}</button>
-            <button type="button" disabled={blocked || !status.settings.enabled} onClick={() => void run('network_retry', undefined, '已重新检查专用网络')}>重试网络</button>
+            <button type="button" disabled={blocked || !status.settings.enabled} onClick={() => void run('network_retry', undefined, '节点基础检测通过，Codex 业务结果按实际请求更新')}>重试网络</button>
           </div>
         </section>
 
@@ -291,7 +324,7 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
         <details className="network-nodes-disclosure">
           <summary>
             <span className="network-disclosure-label">地区与节点</span>
-            <span className="network-node-total"><strong>{eligible.length} / {status.nodes.length}</strong> 个可选节点</span>
+            <span className="network-node-total"><strong>{selectableCount} / {status.nodes.length}</strong> 个可选节点</span>
           </summary>
           <section className="network-section network-nodes-section" aria-label="代理节点列表">
             <div className="network-card-heading">
@@ -314,9 +347,10 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
                     const selectable = !excluded && draft.allowedRegions.includes(region) && region !== 'UNKNOWN';
                     const selected = status.currentNodeId === node.id;
                     return <article className={'network-node' + (selected ? ' is-current' : '') + (excluded ? ' is-excluded' : '')} key={node.id} aria-label={`节点 ${node.name}`}>
-                      <div className="network-node-main"><div className="network-node-heading"><strong>{node.name}</strong>{selected && <span className="network-current-tag">当前节点</span>}{excluded && <span className="network-muted">已排除</span>}</div>
+                      <div className="network-node-main"><div className="network-node-heading"><strong>{node.name}</strong>{selected && <span className="network-current-tag">{status.settings.enabled ? '当前节点' : '已选节点'}</span>}{excluded && <span className="network-muted">已排除</span>}</div>
                         <div className="network-node-health"><span className={`network-health network-health-${node.health}`}>{healthNames[node.health]}</span>{node.delayMs !== null && <span>{node.delayMs} ms</span>}<span>检测：{date(node.lastCheckedAt)}</span>{node.cooldownUntil !== null && node.cooldownUntil * 1000 > Date.now() && <span>冷却至 {date(node.cooldownUntil)}</span>}</div>
-                        <div className="network-node-business">近期业务：{node.businessSuccesses + node.businessFailures > 0 ? `成功 ${node.businessSuccesses} · 失败 ${node.businessFailures}` : '尚无记录'}<span>地区：{draft.regionOverrides[node.id] ? '手动归类' : '名称推断'}</span></div>
+                        {node.lastBusiness && <BusinessStatus sample={node.lastBusiness} node={node} fixed={status.settings.mode === 'fixed'} />}
+                        <div className="network-node-business">{node.businessSuccesses + node.businessFailures > 0 ? `累计成功 ${node.businessSuccesses} · 其他结果 ${node.businessFailures}` : '近期业务：尚无记录'}<span>地区：{draft.regionOverrides[node.id] ? '手动归类' : '名称推断'}</span></div>
                       </div>
                       <div className="network-node-actions"><button type="button" disabled={blocked || dirty || excluded} onClick={() => void run('network_check', { ids: [node.id] })}>测试延迟</button>
                         <button type="button" disabled={blocked || dirty || !selectable} onClick={() => void run('network_select', { id: node.id, fixed: false }, '已选为当前节点，自动模式会在故障时使用备用')}>使用</button>
@@ -331,12 +365,14 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
                 </details>;
               })}
             </div>
-            <p className="network-health-note">基础检测不代表真实业务一定可用。</p>
+            <p className="network-health-note">延迟只反映通用网址的连通性。Codex 业务来自实际请求。自动模式下，5 分钟内连续 3 次传输失败会优先为后续请求选择通过复核的备用节点。授权和限流不计入传输故障。</p>
           </section>
         </details>
       </div>
       {status.pendingUpdate && <p className="network-callout" role="status">新订阅已验证，正在等待在途请求完成后应用；当前请求继续使用原节点。</p>}
-      {busy && <p className="network-operation" role="status"><span className="spinner" />{operation === 'network_check' ? `正在测试延迟 · ${status.nodes.filter(n => n.lastCheckedAt !== null && n.lastCheckedAt >= operationStarted.current).length} 个节点已更新 · 已用 ${elapsed} 秒` : operation === 'network_import' ? '正在导入并验证订阅' : operation === 'network_refresh' ? '正在更新订阅' : '正在处理网络操作；如有在途请求，会等待其完成'}{operation === 'network_check' && <button type="button" onClick={() => void invoke('network_cancel_check').catch(e => onError(safeError(e)))}>停止测速</button>}</p>}
+      {busy && <p className="network-operation" role="status"><span className="spinner" />{operation === 'network_check'
+        ? `正在测试延迟 · ${status.manualCheck?.total ? `${status.manualCheck.completed} / ${status.manualCheck.total} 个节点已更新 · ` : ''}已用 ${elapsed} 秒`
+        : operation === 'network_import' ? '正在导入并验证订阅' : operation === 'network_refresh' ? '正在更新订阅' : '正在处理网络操作，请稍候'}{operation === 'network_check' && <button type="button" onClick={() => void invoke('network_cancel_check').catch(e => onError(safeError(e)))}>停止测速</button>}</p>}
       {status.error && <p className="network-callout network-danger" role="alert">{safeError(status.error)}</p>}
       {localError && !importOpen && !removing && <p className="network-callout network-danger" role="alert">{localError}</p>}
     </>}
@@ -344,6 +380,7 @@ export function NetworkCards({ poolRunning, onError, onNotice }: Props) {
     {importOpen && <Modal label="导入代理订阅" busy={busy} onClose={() => { clearImport(); setLocalError(''); setImportOpen(false); }}><div className="modal network-import-dialog"><h2>添加代理订阅</h2><p>添加 Clash / Mihomo 订阅链接或本地 YAML，每个订阅最多 8 MiB、1000 个节点。已有订阅保留；添加后选择需要的订阅，再启用代理。</p>
       <label>订阅名称（可选）<input value={name} maxLength={80} disabled={busy} onChange={event => setName(event.target.value)} autoComplete="off" /></label>
       <label>HTTPS 订阅链接<input ref={linkInput} type="password" value={link} disabled={busy} onChange={event => setLink(event.target.value)} autoComplete="new-password" spellCheck={false} placeholder="https://…" /></label>
+      <p className="network-muted">外部链接通过系统代理或环境变量代理下载，不使用内置节点。未检测到代理时会阻止直连，可改选本地 YAML 文件。</p>
       <div className="network-import-actions"><button type="button" className="network-primary" disabled={busy || !link.trim()} onClick={() => void importLink()}>{busy ? '正在导入…' : '导入链接'}</button><span>或</span><label className={'network-file-button' + (busy ? ' is-disabled' : '')}>选择本地 YAML<input ref={fileInput} type="file" accept=".yaml,.yml,text/yaml,application/yaml" disabled={busy} onChange={event => void importFile(event)} /></label></div>
       {busy && <div role="status" className="network-operation"><span className="spinner" />正在下载、解析并核验订阅 · 已用 {elapsed} 秒。下载最多等待 60 秒，随后核验内核；可在后台继续。</div>}
       {localError && <p className="network-callout network-danger" role="alert">{localError}</p>}

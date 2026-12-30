@@ -1,4 +1,5 @@
 import { quotaPercent } from './quota';
+import { recentHandoffReason } from './AccountRouting';
 // Adapted from SSpisso/kind-cobra-45 (MIT); see THIRD_PARTY_NOTICES.md.
 export type RequestSummary = {
   requests: number; measuredRequests: number; totalTokens: number;
@@ -12,10 +13,25 @@ export type WidgetDetails = {
 };
 type QuotaWindow = { remaining: number | null; resetAt: number | null; windowSeconds: number | null };
 export type WidgetAccount = {
+  handoff?: {
+    recent: { state: 'pending' | 'unconfirmed' | 'observed' | 'other' | 'unknown'; routing?: string | null; blocker?: string | null };
+    backups: number | null; threshold: number; enabled: boolean;
+  };
   label?: string | null; plan?: string | null;
   source?: 'recent_request' | 'preferred' | 'unassigned' | 'unavailable';
   quota?: { updatedAt: number | null; state: 'valid' | 'unknown' | 'stale' | 'query_failed'; primaryWindow: QuotaWindow; secondaryWindow: QuotaWindow } | null;
 };
+export function handoffText(value: WidgetAccount['handoff']) {
+  if (!value) return '';
+  const { recent, backups, threshold, enabled } = value;
+  const reason = recent.state === 'pending' ? '最近请求待核对'
+    : recent.state === 'unconfirmed' ? '执行结果未确认，请先核对原任务'
+    : recent.state === 'other' ? '最近请求为图片或压缩，需单独核对归属'
+    : recent.state === 'observed' ? recentHandoffReason(recent.routing, recent.blocker)
+    : '暂无可核对的请求';
+  return [reason, !enabled && '低额度接力已关闭',
+    backups != null && `余量超过 ${threshold}% 的空闲备用账号 ${backups} 个`].filter(Boolean).join(' · ');
+}
 const number = (value: number) => value.toLocaleString('zh-CN');
 const date = (seconds?: number | null) => seconds ? new Date(seconds * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '未知';
 const cycle = (seconds?: number | null, fallback = '') => !seconds ? fallback : seconds >= 86400 ? `${Math.round(seconds / 86400)}天周期` : seconds >= 3600 ? `${Math.round(seconds / 3600)}小时周期` : `${Math.round(seconds / 60)}分钟周期`;
@@ -52,6 +68,7 @@ export function WidgetSummary({ details, account, scope, onScopeChange, warning,
           return <div key={key}><dt>{cycle(window?.windowSeconds, i === 0 ? '短周期' : '长周期')}</dt><dd>{window?.remaining == null ? '—' : `${quotaPercent(window.remaining, true)} 剩余`}</dd><small>{window?.resetAt ? `${date(window.resetAt)} 重置` : '重置时间未知'}</small></div>;
         })}</dl>
         <p className="widget-history-note">快照 {date(account?.quota?.updatedAt)}{account?.quota?.state === 'stale' ? ' · 已过期，等待刷新' : account?.quota?.state === 'query_failed' ? ' · 查询失败，额度未知' : !account?.quota || account.quota.state === 'unknown' ? ' · 额度待查询' : ''}</p>
+        {scope === 'current' && account?.handoff && <p className="widget-handoff" role="status">{handoffText(account.handoff)}</p>}
         <p className="widget-history-note">此处显示账号池额度，Codex 菜单里的套餐属于原生登录账号。并发请求可能使用其他池账号。</p>
       </section>
       {!details ? <p className="widget-empty">正在读取汇总…</p> : !summary ? <p className="widget-empty">最近请求未识别对话，暂不显示本对话汇总。</p> : <>

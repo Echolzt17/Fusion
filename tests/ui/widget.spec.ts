@@ -31,14 +31,14 @@ async function fixture(page: Page, widget = true) {
         };
         const business=logs.filter(l=>l.operation!=='models');const all=summarize(business);
         const current=state.recent?summarize(business.filter(l=>l.conversationKey===state.recent)):null;
-        return {control:{...state.control},on:state.on,remaining:state.remaining,totalRemaining:state.poolRemaining,quotaAccounts:state.quotaAccounts,totalAccounts:2,tokens:state.tokens,usagePartial:all.measuredRequests<all.requests,conversationKey:state.recent,currentAccountLabel:state.accountSource==='unassigned'?null:state.recent==='thread:bbbbbbbbbbbb'?'账号2':'账号1',currentAccountSource:state.accountSource,currentPlanLabel:state.plan,currentQuota:{updatedAt:1700000000,state:state.quotaState,primaryWindow:{remaining:state.remaining,resetAt:1700018000,windowSeconds:18000},secondaryWindow:{remaining:state.remaining===null?null:83,resetAt:1700604800,windowSeconds:604800}},details:args.details?{conversationKey:state.recent,current,all,activeCurrent:state.active,activeAll:state.active}:undefined};
+        return {control:{...state.control},on:state.on,remaining:state.remaining,handoff:(state as any).handoff,totalRemaining:state.poolRemaining,quotaAccounts:state.quotaAccounts,totalAccounts:2,tokens:state.tokens,usagePartial:all.measuredRequests<all.requests,conversationKey:state.recent,currentAccountLabel:state.accountSource==='unassigned'?null:state.recent==='thread:bbbbbbbbbbbb'?'账号2':'账号1',currentAccountSource:state.accountSource,currentPlanLabel:state.plan,currentQuota:{updatedAt:1700000000,state:state.quotaState,primaryWindow:{remaining:state.remaining,resetAt:1700018000,windowSeconds:18000},secondaryWindow:{remaining:state.remaining===null?null:83,resetAt:1700604800,windowSeconds:604800}},details:args.details?{conversationKey:state.recent,current,all,activeCurrent:state.active,activeAll:state.active}:undefined};
       }
       if(command==='conversation_usage')return index();
       if(command==='request_history'){
         if(state.failHistory)throw new Error('history unavailable');
         const f=args.filter||{};
         const filtered=logs.filter(l=>(l.operation==='models')===!!args.system&&(!args.conversationKey||l.conversationKey===args.conversationKey)&&(!f.unknownConversation||!l.conversationKey)&&(!f.operations?.length||f.operations.includes(l.operation))&&(f.account==null||l.account===f.account)&&(f.model==null||l.requestedModel===f.model||l.responseModel===f.model)&&(args.result==='all'||(args.result==='success'?l.status==='success':l.status!=='success')));
-        const offset=args.cursor?.row||0;return {items:filtered.slice(offset,offset+50),nextCursor:filtered.length>offset+50?{at:1,row:offset+50}:null};
+        const offset=args.cursor?.row||0;return {bindingWarning:args.conversationKey ? (state as any).bindingWarning : undefined,items:filtered.slice(offset,offset+50),nextCursor:filtered.length>offset+50?{at:1,row:offset+50}:null};
       }
       if(command==='update_status')return structuredClone(state.update);
       if(command==='check_update'){state.update.phase='checking';return;}
@@ -384,6 +384,36 @@ test('tree follows ownership, handles unknown and pruned conversations, and sepa
   await page.keyboard.press('Escape');
   await expect(page.locator('.record-navigation')).toBeHidden();
   await expect(page.locator('.conversation-summary')).toBeVisible();
+});
+
+test('phase3 widget distinguishes available backups from a blocked or unconfirmed step', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    (window as any).widgetFixture.handoff = { recent:{state:'observed',routing:'encrypted_history',blocker:'encrypted_agent'}, backups:1, threshold:5, enabled:true };
+  });
+  await open(page);
+  const hint = page.locator('.widget-handoff');
+  await expect(hint).toContainText('协作消息含有原账号专属密文');
+  await expect(hint).toContainText('空闲备用账号 1 个');
+  await expect(page.locator('.widget-pool-quota')).toHaveAttribute('title', /不能换算为本聊天可用额度/);
+  if (process.env.FUSION_UI_EVIDENCE) await page.screenshot({path: process.env.FUSION_UI_EVIDENCE + '/widget.png',animations:'disabled'});
+  await page.evaluate(() => {
+    (window as any).widgetFixture.handoff = { recent:{state:'unconfirmed'}, backups:0, threshold:5, enabled:false };
+  });
+  await expect(hint).toContainText('执行结果未确认', {timeout:6000});
+  await expect(hint).toContainText('低额度接力已关闭');
+  await expect(hint).not.toContainText('协作消息');
+  await page.getByRole('tab', {name:'全部对话', exact:true}).click();
+  await expect(hint).toHaveCount(0);
+});
+
+test('phase3 history explains expired chat binding and clears the notice when leaving the chat', async ({page}) => {
+  await fixture(page, false);
+  await page.evaluate(() => { (window as any).widgetFixture.bindingWarning = 'expired'; });
+  await page.getByRole('button',{name:'跟随最近请求',exact:true}).click();
+  await expect(page.getByText(/此对话的账号绑定已过期/)).toBeVisible();
+  await page.locator('.record-path').getByRole('button',{name:'全部对话',exact:true}).click();
+  await expect(page.getByText(/此对话的账号绑定已过期/)).toHaveCount(0);
 });
 
 test('pinning and explicit follow do not change all-conversation paging',async({page})=>{

@@ -4,6 +4,79 @@ use crate::tests::{add, fixture};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(windows)]
+struct LocalKernel(crate::network::KernelEndpoint, std::sync::atomic::AtomicBool);
+
+#[cfg(windows)]
+impl crate::network::KernelBackend for LocalKernel {
+    fn start(&self, _: &str) -> crate::Result<crate::network::KernelEndpoint> {
+        self.1.store(true, Ordering::SeqCst);
+        Ok(self.0.clone())
+    }
+    fn stop(&self) -> crate::Result<()> {
+        self.1.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+    fn running(&self) -> bool { self.1.load(Ordering::SeqCst) }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn phase3_gateway_counts_real_requests_once_and_separates_probe_account_and_transport() {
+    use crate::network::{BusinessOutcome::*, KernelEndpoint, Network, RouteAction, SubscriptionInput};
+    let (dir, accounts) = fixture();
+    add(&accounts, "account-a");
+    let (controller, probes) = serve(Router::new().fallback(|| async { Json(json!({"delay":12})) })).await;
+    let sse = |event: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{event}", event.len()).into_bytes();
+    let ok = sse("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n");
+    let partial = sse("data: {\"type\":\"response.output_text.delta\",\"delta\":\"test\"}\n\n");
+    let (proxy, calls, task) = raw_server(vec![
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        ok.clone(), vec![], partial, vec![], ok,
+    ]).await;
+    let network = Network::new(accounts.store.clone(), accounts.vault.clone(), dir.path().join("network"),
+        Arc::new(LocalKernel(KernelEndpoint { proxy_url: proxy, controller_url: controller,
+            instance_id: "fixture".into() }, Default::default()))).unwrap();
+    accounts.http.set_network(network.clone()).unwrap();
+    network.import_subscription(SubscriptionInput { url: None, name: None,
+        yaml: Some("proxies:\n - {name: 'US A', type: http, server: a.invalid, port: 80}\n - {name: 'US B', type: http, server: b.invalid, port: 80}\n".into())
+    }).await.unwrap();
+    network.set_enabled(true).await.unwrap();
+    let initial = network.check_nodes(None).await.unwrap().current_node_id.unwrap();
+    let context = ctx(accounts.clone(), "http://fixture.invalid".into());
+    let (base, gateway) = serve(router(context)).await;
+    for (i, outcome) in [ServiceError, Completed, BeforeHeaders, ResponseInterrupted, BeforeHeaders, Completed].into_iter().enumerate() {
+        let response = accounts.local_http.post(format!("{base}/v1/responses"))
+            .bearer_auth("test-key").json(&json!({"input":format!("public task {i}"),"stream":false}))
+            .timeout(Duration::from_secs(8)).send().await.unwrap();
+        assert_eq!(response.status().is_success(), outcome == Completed);
+        response.bytes().await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), i + 1, "no automatic replay");
+        let status = network.status().unwrap();
+        let route = status.nodes.iter().find(|n| (n.id == initial) == (i < 5)).unwrap();
+        let last = route.last_business.unwrap();
+        assert_eq!(last.outcome, outcome);
+        assert_eq!(last.headers_received, outcome != BeforeHeaders);
+        assert_eq!(last.first_byte_received, matches!(outcome, Completed | ResponseInterrupted));
+        assert_eq!(last.first_byte_ms.is_some(), last.first_byte_received);
+        assert_eq!(route.delay_ms, Some(12));
+        let diagnostic = accounts.store.logs().unwrap()[0].diagnostic.clone().unwrap();
+        assert_eq!(diagnostic.route_action, match i {
+            2 | 3 => Some(RouteAction::Recheck),
+            4 => Some(RouteAction::PreferBackup),
+            _ => None,
+        });
+        assert_eq!(diagnostic.execution.unwrap().transport.unwrap().attempts.len(), 1);
+        if i < 4 { assert_eq!(status.current_node_id.as_ref(), Some(&initial)); }
+        if i == 5 { assert_ne!(status.current_node_id.as_ref(), Some(&initial)); }
+    }
+    assert!(!serde_json::to_string(&network.status().unwrap()).unwrap().contains("public task"));
+    task.await.unwrap();
+    gateway.abort();
+    network.shutdown().await.unwrap();
+    probes.abort();
+}
+
 async fn raw_server(responses: Vec<Vec<u8>>) -> (String, Arc<AtomicUsize>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -31,6 +104,15 @@ async fn consecutive_pre_header_disconnects_flag_only_the_second_and_do_not_bloc
     let (proxy, calls, task) = raw_server(vec![vec![], vec![], ok.into_bytes()]).await;
     Arc::get_mut(&mut accounts).unwrap().http =
         crate::upstream_http::with_proxy(Arc::new(std::sync::Mutex::new(proxy)));
+    #[cfg(windows)]
+    let automatic = {
+        let network = crate::network::Network::new(accounts.store.clone(), accounts.vault.clone(),
+            _dir.path().join("network"), Arc::new(LocalKernel(crate::network::KernelEndpoint {
+                proxy_url: String::new(), controller_url: String::new(), instance_id: String::new(),
+            }, Default::default()))).unwrap();
+        accounts.http.set_network(network.clone()).unwrap();
+        network
+    };
     let context = ctx(accounts.clone(), "http://fixture.invalid".into());
     let (base, gateway) = serve(router(context.clone())).await;
     for attempt in 1..=3 {
@@ -41,6 +123,13 @@ async fn consecutive_pre_header_disconnects_flag_only_the_second_and_do_not_bloc
         assert_eq!(response.status().as_u16(), if attempt < 3 { 502 } else { 200 });
         response.bytes().await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), attempt);
+        #[cfg(windows)]
+        {
+            use crate::network::BusinessOutcome;
+            let sample = automatic.status().unwrap().last_automatic.unwrap();
+            assert_eq!(sample.source, crate::diagnostics::ProxySource::WindowsStaticConfigured);
+            assert_eq!(sample.outcome, if attempt < 3 { BusinessOutcome::BeforeHeaders } else { BusinessOutcome::Completed });
+        }
         let logs = accounts.store.logs().unwrap();
         assert_eq!(logs.len(), attempt);
         assert_eq!(logs.iter().filter(|log| log.diagnostic.as_ref().unwrap().recurring_transport_failure)

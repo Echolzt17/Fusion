@@ -1,6 +1,7 @@
 import { quotaPercent, quotaWindowStale, remainingQuota } from './quota';
 import { useState } from 'react';
 import { networkErrorName } from './notifications';
+import { proxyNames } from './network-types';
 import { ContinuityDetails, requestSelectionText } from './AccountRouting';
 import './pool-telemetry.css';
 import { RequestRecords, type HistoryIndex } from './RequestRecords';
@@ -17,7 +18,7 @@ type ContinuityEvidence = {
   verifiedItems: number;
   prior?: { requestId: string; cancelled: boolean; outputObserved: boolean; toolObserved: boolean; terminalReceived: boolean } | null;
 };
-export type Log = { id: string; at: number; account: string | null; conversationKey?: string | null; startedAt?: number | null; requestedModel?: string | null; responseModel?: string | null; operation: string; status: string; elapsedMs: number; advice: string; usage?: Tokens | null; diagnostic?: { continuity?: ContinuityEvidence | null; recurringTransportFailure?: boolean; routing?: string | null; selection?: string | null; quotaDecision?: { policy: string; lowQuotaHandoff: boolean; reservePercent: number; remainingPercent: number | null; backupAvailable: boolean } | null; rollover?: { fromAccount: string; toAccount: string; reason: string; attempts: number; elapsedMs: number; completed: boolean; remainingPercent?: number | null } | null; appVersion: string; upstreamStatus: number | null; responseType: string | null; detectedResponseType?: string | null; failureStage: string | null; networkErrorKind?: string | null; proxySource: string; details?:{origin?:string|null;terminalEvent:string|null;upstreamFailure:string|null}|null; execution?:{transport?:Transport|null;localHttpStatus:number|null;upstreamAttempted:boolean;firstByteReceived?:boolean;terminalReceived?:boolean;ingressQueueMs?:number|null;queueMs:number|null}|null } | null };
+export type Log = { id: string; at: number; account: string | null; conversationKey?: string | null; startedAt?: number | null; requestedModel?: string | null; responseModel?: string | null; operation: string; status: string; elapsedMs: number; advice: string; usage?: Tokens | null; diagnostic?: { continuity?: ContinuityEvidence | null; recurringTransportFailure?: boolean; routeAction?: string | null; routing?: string | null; selection?: string | null; quotaDecision?: { policy: string; lowQuotaHandoff: boolean; reservePercent: number; remainingPercent: number | null; backupAvailable: boolean } | null; rollover?: { fromAccount: string; toAccount: string; reason: string; attempts: number; elapsedMs: number; completed: boolean; remainingPercent?: number | null } | null; appVersion: string; upstreamStatus: number | null; responseType: string | null; detectedResponseType?: string | null; failureStage: string | null; networkErrorKind?: string | null; proxySource: string; details?:{origin?:string|null;terminalEvent:string|null;upstreamFailure:string|null}|null; execution?:{transport?:Transport|null;localHttpStatus:number|null;upstreamAttempted:boolean;headersReceived?:boolean;firstByteReceived?:boolean;firstByteMs?:number|null;terminalReceived?:boolean;ingressQueueMs?:number|null;queueMs:number|null}|null } | null };
 const number = (n: number) => n.toLocaleString('zh-CN');
 const date = (n: number) => new Date(n * 1000).toLocaleString('zh-CN', { hour12: false });
 export function PoolTelemetry({ accounts, usage, currentAccountId, index, selection, onSelectionChange, active = true }: { accounts: Account[]; usage: Usage[]; logs?: Log[]; currentAccountId?: string | null; index: HistoryIndex; selection: string; onSelectionChange: (value: string)=>void; active?: boolean }) {
@@ -60,7 +61,14 @@ export function LogDiagnostic({ log }: { log: Log }) {
   const stage: Record<string, string> = { ingress_queue:'入口排队',upload:'读取请求正文',request_validation:'请求格式校验',queue: '等待账号名额', proxy_resolution: '读取代理配置', connect: '建立连接', response_headers: '发送请求或等待响应头', response_read: '读取响应', event_validation: '事件校验', upstream_rejected: '上游拒绝', cancelled: '客户端取消', service_stopped: '服务停止', unknown: '未确认' };
   const terminal:Record<string,string>={completed:'完成',failed:'失败',incomplete:'未完成',error:'错误事件'};
   const cause:Record<string,string>={authorization:'授权被拒绝',rate_limit:'限流或额度限制',server:'上游服务错误',max_output_tokens:'达到输出 Token 限制',content_filter:'内容过滤',unknown:'未确认'};
-  const proxy: Record<string, string> = { managed_kernel: '内置代理', environment_configured: '环境变量', windows_static_configured: 'Windows 静态代理', windows_automatic_configured: 'Windows 自动代理', loopback_direct: '本机直连', external_direct: '外部直连', none_configured: '未配置代理（历史记录）', unknown: '未确认' };
+  const routeActions: Record<string, string> = {
+    recheck: '已安排复核当前节点，通用测速与实际业务分开记录。',
+    prefer_backup: '连续传输失败，优先为后续请求复核备用节点。是否已切换请查看当前连接。',
+    fixed: '已安排复核固定节点，保持手动选择。',
+    no_backup: '当前范围暂无合适的备用节点，已安排复核原节点。',
+    previous_node: '故障来自先前使用的节点，当前选择保持不变。',
+    automatic_route: '下次新请求会重新读取系统代理和环境配置。',
+  };
   return <div className="subtle"><dl><dt>账号选用依据</dt><dd>{requestSelectionText(log)}</dd>
     <ContinuityDetails log={log} />
     {(!d.continuity || log.status !== 'success') && <>
@@ -76,7 +84,14 @@ export function LogDiagnostic({ log }: { log: Log }) {
       {log.status !== 'success' && <><dt>上游失败原因</dt><dd>{d.details?.upstreamFailure ? cause[d.details.upstreamFailure] || '未确认' : '未采集'}</dd></>}
       <dt>响应类型</dt><dd>{responseType}</dd>
       <dt>响应头声明</dt><dd>{d.responseType ? mime[d.responseType] || '未知' : d.upstreamStatus == null ? '未收到' : '未采集'}</dd>
-      <dt>代理配置来源</dt><dd>{proxy[d.proxySource] || '未确认'}</dd>
+      <dt>代理配置来源</dt><dd>{proxyNames[d.proxySource] || '未确认'}</dd>
+      {d.execution?.upstreamAttempted && <><dt>响应进度</dt><dd>{[
+        d.execution.headersReceived ? '收到响应头' : d.execution.headersReceived === false ? '未收到响应头' : null,
+        d.execution.firstByteMs != null ? `首字节 ${d.execution.firstByteMs} ms` : d.execution.firstByteReceived ? '收到正文' : null,
+        d.execution.terminalReceived ? '收到终态' : d.execution.terminalReceived === false ? '未确认终态' : null,
+      ].filter(Boolean).join(' · ') || '未采集'}</dd></>}
+      {d.routeAction && routeActions[d.routeAction] && <><dt>网络处理</dt><dd>{routeActions[d.routeAction]}
+        {d.failureStage === 'connect' ? '本次业务未发出。' : '执行状态未确认，未自动重发，请核对原任务。'}</dd></>}
     </>}
     <dt>Fusion 版本</dt><dd>{d.appVersion || '未知'}</dd></dl>
     {d.recurringTransportFailure && <p>同一代理配置在 60 秒内有多次请求失败。</p>}

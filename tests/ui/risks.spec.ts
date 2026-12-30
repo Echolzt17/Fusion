@@ -788,6 +788,29 @@ test('request diagnostics separate local rejection from HTTP 200 failure events'
   await expect(field(1,'上游失败原因')).toHaveText('限流或额度限制');
 });
 
+test('phase3 diagnostics distinguish received bytes from completion and explain the next route', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const s = (window as any).fixture;
+    s.logs = [{...s.logs[0], operation: 'responses', status: 'stream_interrupted', advice:'上游响应中断，未自动重放',
+      diagnostic:{appVersion:'1.0.37',upstreamStatus:200,responseType:'sse',failureStage:'response_read',
+        networkErrorKind:'connection_reset',proxySource:'managed_kernel',routeAction:'prefer_backup',
+        details:{origin:'transport'},selection:'existing_chat',routing:'portable',
+        execution:{localHttpStatus:200,upstreamAttempted:true,headersReceived:true,firstByteReceived:true,firstByteMs:873,terminalReceived:false}}}];
+  });
+  await page.getByRole('button', { name: '请求日志', exact: true }).click();
+  const record = page.locator('.log').first();
+  await record.getByText('诊断详情', { exact: true }).click();
+  await expect(record).toContainText('收到响应头 · 首字节 873 ms · 未确认终态');
+  await expect(record).toContainText('优先为后续请求复核备用节点');
+  await expect(record).toContainText('未自动重发，请核对原任务');
+  if (process.env.FUSION_UI_EVIDENCE) {
+    await page.setViewportSize({width:1080, height:1100});
+    await record.evaluate(e => e.scrollIntoView({ block:'center', behavior:'instant' }));
+    await record.screenshot({path: process.env.FUSION_UI_EVIDENCE + '/diagnostic.png'});
+  }
+});
+
 test('network diagnostics distinguish transport failures and leave old causes unknown', async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => {

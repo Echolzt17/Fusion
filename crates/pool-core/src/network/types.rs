@@ -69,6 +69,8 @@ impl StoredNode {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeHealth {
+    #[serde(default, skip_serializing_if = "business_empty")]
+    pub business: super::BusinessHealth,
     pub checked_at: Option<i64>,
     pub latency_ms: Option<u64>,
     pub consecutive_failures: u32,
@@ -79,6 +81,9 @@ pub struct NodeHealth {
     pub business_successes: u64,
     #[serde(default)]
     pub business_failures: u64,
+}
+fn business_empty(business: &super::BusinessHealth) -> bool {
+    business.last.is_none()
 }
 impl NodeHealth {
     pub fn record(&mut self, latency: Option<u64>, at: i64) {
@@ -96,8 +101,15 @@ impl NodeHealth {
             }
         }
     }
+    pub(super) fn recently_passed(&self, at: i64) -> bool {
+        self.consecutive_failures == 0
+            && self.latency_ms.is_some()
+            && self.checked_at.is_some_and(|t| t <= at && at < t.saturating_add(60))
+    }
     pub fn eligible(&self, at: i64) -> bool {
-        self.cooldown_until.is_none_or(|until| until <= at) && self.consecutive_failures < 3
+        // Expiry makes a node eligible for a fresh probe, never for an
+        // unchecked dispatch. acquire_pool always probes failed nodes.
+        self.cooldown_until.map_or(self.consecutive_failures < 3, |until| until <= at)
     }
     pub fn status(&self, at: i64) -> &'static str {
         if self.cooldown_until.is_some_and(|until| until > at) || self.consecutive_failures >= 3 {
@@ -115,6 +127,10 @@ impl NodeHealth {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeView {
+    pub last_business: Option<super::BusinessSample>,
+    pub last_completed_at: Option<i64>,
+    pub prefer_backup_until: Option<i64>,
+    pub recheck_pending: bool,
     pub id: String,
     pub name: String,
     pub region: String,
@@ -140,7 +156,16 @@ pub struct RegionSummary {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CheckProgress {
+    pub completed: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NetworkStatus {
+    pub manual_check: Option<CheckProgress>,
+    pub last_automatic: Option<super::BusinessSample>,
     pub selected_subscription_id: Option<String>,
     pub subscriptions: Vec<SubscriptionView>,
     pub settings: NetworkSettings,

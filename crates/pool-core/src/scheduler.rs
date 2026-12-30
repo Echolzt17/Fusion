@@ -11,7 +11,16 @@ use std::{
 const CURRENT: &str = "scheduling_current_account";
 const PREFERENCE_WAIT: Duration = Duration::from_millis(250);
 const COOLDOWN_WAIT: Duration = Duration::from_secs(60);
-const LOW_QUOTA_RESERVE: f64 = 5.0;
+pub const LOW_QUOTA_RESERVE: f64 = 5.0;
+fn has_reserve(a: &Account) -> bool {
+    remaining(a).is_some_and(|left| left > LOW_QUOTA_RESERVE)
+}
+
+pub struct FreeQuota {
+    pub percent_sum: Option<f64>,
+    pub measured: usize,
+    pub backups: Option<usize>,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueuePhase {
     Capacity,
@@ -227,6 +236,30 @@ impl Scheduler {
     }
     pub fn available(&self, account: &Account) -> bool {
         eligible(account, &self.state.lock().unwrap(), false)
+    }
+    /// A read-only snapshot for ordinary text traffic, not a reservation.
+    pub fn free_quota(&self, accounts: &[Account], owner: Option<&str>) -> Result<FreeQuota> {
+        let state = self.state.lock().unwrap();
+        let concurrency = self.store.settings()?.concurrency;
+        let free = accounts.iter().filter(|a| {
+            eligible(a, &state, false) && state.active.get(&a.id).copied().unwrap_or(0) < concurrency
+        });
+        let mut measured = 0;
+        let mut sum = 0.0;
+        let mut backups = 0;
+        for account in free {
+            let Some(left) = remaining(account) else { continue };
+            measured += 1;
+            sum += left;
+            if left > LOW_QUOTA_RESERVE && owner.is_some_and(|id| account.id != id) {
+                backups += 1;
+            }
+        }
+        Ok(FreeQuota {
+            percent_sum: (measured > 0).then_some(sum),
+            measured,
+            backups: owner.map(|_| backups),
+        })
     }
     pub fn new(store: Arc<Store>) -> Arc<Self> {
         Arc::new(Self {
@@ -473,7 +506,6 @@ impl Scheduler {
                                 && (state.images.values().sum::<usize>() >= 2
                                     || state.images.get(&a.id).copied().unwrap_or(0) >= 1)
                     };
-                    let has_reserve = |a: &Account| remaining(a).is_some_and(|left| left > LOW_QUOTA_RESERVE);
                     let mut index = pinned
                         .and_then(|id| candidates.iter().position(|a| a.id == id))
                         .or(portable_index)

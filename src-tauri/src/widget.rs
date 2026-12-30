@@ -585,6 +585,22 @@ fn chosen_account<'a>(accounts: &'a [pool_core::Account], recent: Option<&pool_c
     let source = if account.is_some() { source } else if recent.is_some() && id.is_none() { "unassigned" } else { "unavailable" };
     (account, source)
 }
+// The most recently started request may still be active. Never pair it with
+// an earlier log, even if that log happens to be in the same conversation.
+fn recent_routing(recent: Option<&pool_core::storage::history::RecentRequest>, log: Option<&pool_core::RequestLog>) -> serde_json::Value {
+    use serde_json::json;
+    let Some(recent) = recent else { return json!({"state":"unknown"}) };
+    let Some(log) = log.filter(|log| log.id == recent.id && log.conversation_key == recent.conversation_key
+        && log.account == recent.account) else { return json!({"state":"pending"}) };
+    if log.operation != "responses" { return json!({"state":"other"}) }
+    let Some(d) = &log.diagnostic else { return json!({"state":"unknown"}) };
+    if d.continuity.as_ref().is_some_and(|c| c.prior.is_some()) || log.status == "cancelled"
+        || d.execution.as_ref().is_some_and(|x| x.upstream_attempted && !x.terminal_received
+            && !matches!(d.failure_stage, Some(pool_core::diagnostics::FailureStage::Connect | pool_core::diagnostics::FailureStage::UpstreamRejected))) {
+        return json!({"state":"unconfirmed"});
+    }
+    json!({"state":"observed","routing":d.routing,"blocker":d.continuity.as_ref().and_then(|c| c.blocker)})
+}
 #[tauri::command]
 pub async fn widget_snapshot(a: tauri::State<'_, App>, app: tauri::AppHandle, details: bool) -> Result<serde_json::Value> {
     if a.connection.status().await?.mode != "on" {
@@ -614,11 +630,12 @@ pub async fn widget_snapshot(a: tauri::State<'_, App>, app: tauri::AppHandle, de
                 pool_core::subscription::label_code(&fallback)
             } else { pool_core::subscription::label(account) })
         }).transpose()?;
-        let quotas: Vec<f64> = accounts.iter().filter_map(|account| quota_remaining(account, now)).collect();
+        let quota = scheduler.free_quota(&accounts, chosen.filter(|_| account_source == "recent_request").map(|a| a.id.as_str()))?;
         let (all, current_summary) = store.request_summaries(conversation.as_deref())?;
         let mut out = serde_json::json!({"control":control,"on":true,"remaining":remaining,"conversationKey":conversation,
-            "totalRemaining":if quotas.is_empty() { None } else { Some(quotas.iter().sum::<f64>()) },
-            "quotaAccounts":quotas.len(),"totalAccounts":accounts.len(),
+            "totalRemaining":quota.percent_sum, "quotaAccounts":quota.measured, "totalAccounts":accounts.len(),
+            "handoff":{"recent":recent_routing(recent.as_ref(), scheduling.recent_business_request.as_ref()),
+                "backups":quota.backups,"threshold":pool_core::scheduler::LOW_QUOTA_RESERVE, "enabled":scheduling.low_quota_handoff},
             "tokens":if all.measured_requests > 0 { Some(all.total_tokens) } else { None },
             "usagePartial":all.measured_requests < all.requests || all.history_partial,
             "currentAccountLabel":chosen.map(|c|format!("账号{}",accounts.iter().position(|a|a.id==c.id).unwrap_or(0)+1)),
@@ -643,6 +660,27 @@ mod tests {
             "id": id, "email": "fixture@example.test", "accountId": "fixture",
             "state": "ready", "cooldownUntil": 0
         })).unwrap()
+    }
+    #[test]
+    fn handoff_snapshot_never_borrows_an_older_requests_decision_or_identifiers() {
+        use serde_json::json;
+        let recent = pool_core::storage::history::RecentRequest {
+            id:"live".into(), conversation_key:Some("thread:fixture".into()), started_at:3, account:Some("a".into())
+        };
+        let mut log: pool_core::RequestLog = serde_json::from_value(json!({
+            "id":"older","account":"a","conversationKey":"thread:fixture","at":1,
+            "status":"success","operation":"responses","elapsedMs":1,"advice":"private",
+            "diagnostic":{"appVersion":"fixture","routing":"encrypted_history","proxySource":"unknown",
+            "continuity":{"blocker":"encrypted_agent"}}
+        })).unwrap();
+        assert_eq!(recent_routing(Some(&recent), Some(&log)), json!({"state":"pending"}));
+        log.id = "live".into();
+        assert_eq!(recent_routing(Some(&recent), Some(&log)),
+            json!({"state":"observed","routing":"encrypted_history","blocker":"encrypted_agent"}));
+        log.status = "cancelled".into();
+        assert_eq!(recent_routing(Some(&recent), Some(&log)), json!({"state":"unconfirmed"}));
+        log.account = None;
+        assert_eq!(recent_routing(Some(&recent), Some(&log)), json!({"state":"pending"}));
     }
     #[test]
     fn quota_uses_the_limiting_window_and_rejects_unknown_or_expired_snapshots() {
